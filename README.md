@@ -1,0 +1,58 @@
+# TCP Forwarder
+
+一个面向 Windows 10/11 x64 的轻量局域网 TCP 端口转发工具，使用 Rust、Slint 和 Tokio 构建。
+
+## 功能
+
+- 支持多条 TCP 转发规则；
+- 默认监听 `0.0.0.0`，方便局域网设备访问；
+- 支持客户端 IP 白名单、连接超时和最大连接数；
+- 支持系统托盘，关闭窗口默认隐藏到托盘；
+- 配置文件放在 exe 同目录，适合便携使用；
+- 使用内嵌多分辨率 ICO，不依赖 .NET Runtime、Electron 或 WebView。
+
+## 使用说明
+
+创建规则时填写监听地址/端口和目标主机/端口。监听地址默认为 `0.0.0.0`，表示所有网卡；请确认 Windows 防火墙规则和局域网访问范围符合预期。客户端白名单为空表示不限制来源。
+
+首次监听局域网端口时，Windows 防火墙可能弹出入站访问提示。本程序不会静默修改防火墙。
+
+配置文件和日志位于程序目录：
+
+```text
+config.json
+logs/tcp-forwarder.log
+```
+
+便携版不要直接放在需要管理员权限写入的 `C:\Program Files` 目录；如果程序目录不可写，软件会明确报告配置保存错误。
+
+## 构建
+
+构建需要 Rust stable（`x86_64-pc-windows-msvc`）以及 Visual Studio 的“使用 C++ 的桌面开发”工作负载（提供 `link.exe` 和 Windows SDK）。
+
+```text
+cargo run
+cargo test
+cargo build --release --target x86_64-pc-windows-msvc
+```
+
+发布目标为 `x86_64-pc-windows-msvc`。第一版不包含 UDP、反向隧道、TLS/认证、透明代理、UPnP 或 Windows Service。
+
+## 打包
+
+团队统一使用根目录的打包脚本：
+
+```text
+package.cmd                              双击或运行，进入交互式打包向导
+package.cmd -Default                     一键按生产环境推荐配置打包
+package.cmd -Environment test -SkipTests 非交互式测试环境打包，跳过测试
+```
+
+也可以直接在 PowerShell 中运行：
+
+```powershell
+.\package.ps1
+.\package.ps1 -Default
+```
+
+脚本会依次完成环境检查、测试、构建、产物整理和 ZIP 压缩，输出到 `dist\<环境>\`，并在失败时给出错误说明与处理建议。直接运行 `.\package.ps1` 不会关闭当前终端，结果写入 `$LASTEXITCODE`。

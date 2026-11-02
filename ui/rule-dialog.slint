@@ -1,0 +1,76 @@
+import { Button, CheckBox, LineEdit, VerticalBox, HorizontalBox } from "std-widgets.slint";
+
+export component RuleDialog inherits Rectangle {
+    in-out property <bool> dialog-visible: false;
+    in-out property <string> form-name;
+    in-out property <string> form-listen-address;
+    in-out property <string> form-listen-port;
+    in-out property <string> form-target-host;
+    in-out property <string> form-target-port;
+    in-out property <bool> form-enabled;
+    in-out property <string> form-max-connections;
+    in-out property <string> form-connect-timeout;
+    in-out property <string> form-allowed-clients;
+    callback save;
+    callback cancel;
+
+    visible: root.dialog-visible;
+    background: #ffffff;
+    border-width: 1px;
+    border-color: #cbd5e1;
+    border-radius: 12px;
+    drop-shadow-blur: 18px;
+    drop-shadow-color: #55000000;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+
+    VerticalBox {
+        padding: 22px;
+        spacing: 10px;
+        Text {
+            text: "转发规则";
+            font-size: 20px;
+            color: #0f172a;
+        }
+        Text { text: "监听端口收到的 TCP 流量将转发到目标地址。"; color: #64748b; }
+
+        HorizontalBox {
+            spacing: 8px;
+            Text { text: "名称"; width: 120px; vertical-alignment: center; }
+            LineEdit { text <=> root.form-name; placeholder-text: "例如：开发数据库"; }
+        }
+        HorizontalBox {
+            spacing: 8px;
+            Text { text: "监听地址"; width: 120px; vertical-alignment: center; }
+            LineEdit { text <=> root.form-listen-address; placeholder-text: "0.0.0.0"; }
+            Text { text: "端口"; width: 45px; vertical-alignment: center; }
+            LineEdit { text <=> root.form-listen-port; input-type: number; }
+        }
+        HorizontalBox {
+            spacing: 8px;
+            Text { text: "目标主机"; width: 120px; vertical-alignment: center; }
+            LineEdit { text <=> root.form-target-host; placeholder-text: "192.168.1.20"; }
+            Text { text: "端口"; width: 45px; vertical-alignment: center; }
+            LineEdit { text <=> root.form-target-port; input-type: number; }
+        }
+        HorizontalBox {
+            spacing: 8px;
+            Text { text: "最大连接数"; width: 120px; vertical-alignment: center; }
+            LineEdit { text <=> root.form-max-connections; input-type: number; }
+            Text { text: "连接超时(ms)"; width: 105px; vertical-alignment: center; }
+            LineEdit { text <=> root.form-connect-timeout; input-type: number; }
+        }
+        HorizontalBox {
+            spacing: 8px;
+            Text { text: "客户端白名单"; width: 120px; vertical-alignment: center; }
+            LineEdit { text <=> root.form-allowed-clients; placeholder-text: "多个 IP 用逗号分隔，留空表示不限制"; }
+        }
+        CheckBox { text: "程序启动时自动启动此规则"; checked <=> root.form-enabled; }
+        HorizontalBox {
+            alignment: end;
+            spacing: 10px;
+            Button { text: "取消"; clicked => { root.cancel(); } }
+            Button { text: "保存"; primary: true; clicked => { root.save(); } }
+        }
+    }
+}
