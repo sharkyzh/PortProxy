@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Tunnel flow icon candidate">
+  <defs>
+    <linearGradient id="bg" x1="36" y1="32" x2="478" y2="480" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#202B72"/>
+      <stop offset="1" stop-color="#432B86"/>
+    </linearGradient>
+    <linearGradient id="portal" x1="138" y1="142" x2="378" y2="374" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#A5F3FC"/>
+      <stop offset=".55" stop-color="#38BDF8"/>
+      <stop offset="1" stop-color="#818CF8"/>
+    </linearGradient>
+    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="9" result="blur"/>
+      <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#bg)"/>
+  <circle cx="256" cy="256" r="151" fill="#111C55" fill-opacity=".55" stroke="#6D74D8" stroke-opacity=".35" stroke-width="5"/>
+  <circle cx="256" cy="256" r="108" fill="none" stroke="url(#portal)" stroke-width="25" filter="url(#glow)"/>
+  <circle cx="256" cy="256" r="70" fill="#182462" stroke="#CFFAFE" stroke-opacity=".55" stroke-width="4"/>
+  <path d="M107 214h108M297 298h108" stroke="#F8FDFF" stroke-width="16" stroke-linecap="round"/>
+  <path d="M198 191l25 23-25 23M314 275l-25 23 25 23" fill="none" stroke="#F8FDFF" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="113" cy="214" r="13" fill="#A5F3FC"/>
+  <circle cx="399" cy="298" r="13" fill="#C4B5FD"/>
+</svg>

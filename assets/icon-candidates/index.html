@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TCP Forwarder 图标候选</title>
+  <style>
+    :root { color-scheme: dark; font-family: "Segoe UI", system-ui, sans-serif; }
+    body { margin: 0; min-height: 100vh; background: #0c1220; color: #e7eefc; display: grid; place-items: center; }
+    main { width: min(1120px, 92vw); padding: 36px 0 52px; }
+    h1 { margin: 0 0 10px; font-size: 28px; font-weight: 650; letter-spacing: .01em; }
+    p { color: #9aacbf; margin: 0 0 28px; }
+    .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; }
+    .card { background: #151f31; border: 1px solid #263650; border-radius: 20px; padding: 18px 18px 20px; box-shadow: 0 20px 40px #050a14aa; }
+    .card img { display: block; width: 100%; aspect-ratio: 1; }
+    .name { margin-top: 14px; font-weight: 650; }
+    .desc { margin-top: 6px; color: #9aacbf; line-height: 1.45; font-size: 13px; }
+    @media (max-width: 860px) { .grid { grid-template-columns: repeat(2, 1fr); } }
+    @media (max-width: 500px) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>TCP Forwarder 图标候选</h1>
+    <p>四个方向都围绕端口转发、双向流量和局域网节点设计；当前仅为预览，不会替换现有 ICO。</p>
+    <section class="grid">
+      <article class="card"><img src="01-bridge-nodes.svg" alt="候选 A：桥接节点"><div class="name">A · 桥接节点</div><div class="desc">两端节点 + 中央双向桥，最直接表达“从监听端口转到目标端口”。</div></article>
+      <article class="card"><img src="02-port-plug.svg" alt="候选 B：端口插接"><div class="name">B · 端口插接</div><div class="desc">端口环与网络插头组合，强调“接入、转发、连接成功”。</div></article>
+      <article class="card"><img src="03-tunnel-flow.svg" alt="候选 C：隧道流量"><div class="name">C · 隧道流量</div><div class="desc">双向箭头穿过隧道，突出 TCP 流量通道和稳定转发。</div></article>
+      <article class="card"><img src="04-lan-mesh.svg" alt="候选 D：局域网节点"><div class="name">D · 局域网节点</div><div class="desc">三节点拓扑 + 高亮路径，适合多规则、局域网工具定位。</div></article>
+    </section>
+  </main>
+</body>
+</html>

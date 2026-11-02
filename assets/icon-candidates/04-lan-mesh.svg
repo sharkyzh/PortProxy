@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="LAN mesh icon candidate">
+  <defs>
+    <linearGradient id="bg" x1="50" y1="30" x2="460" y2="488" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#073B46"/>
+      <stop offset="1" stop-color="#0B5A5A"/>
+    </linearGradient>
+    <linearGradient id="path" x1="123" y1="340" x2="387" y2="142" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#A3E635"/>
+      <stop offset="1" stop-color="#2DD4BF"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#04252A" flood-opacity=".46"/>
+    </filter>
+  </defs>
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#bg)"/>
+  <path d="M128 350L256 137l128 213" fill="none" stroke="#0A3038" stroke-width="31" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M128 350L256 137l128 213" fill="none" stroke="url(#path)" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M128 350h256" stroke="#0A3038" stroke-width="31" stroke-linecap="round"/>
+  <path d="M128 350h256" stroke="#22D3EE" stroke-width="15" stroke-linecap="round" stroke-dasharray="2 24"/>
+  <g filter="url(#shadow)">
+    <circle cx="128" cy="350" r="52" fill="#0A3038"/>
+    <circle cx="128" cy="350" r="37" fill="#A3E635"/>
+    <circle cx="256" cy="137" r="52" fill="#0A3038"/>
+    <circle cx="256" cy="137" r="37" fill="#2DD4BF"/>
+    <circle cx="384" cy="350" r="52" fill="#0A3038"/>
+    <circle cx="384" cy="350" r="37" fill="#22D3EE"/>
+  </g>
+  <path d="M256 111v52" stroke="#ECFEFF" stroke-width="9" stroke-linecap="round"/>
+  <circle cx="116" cy="338" r="9" fill="#F7FEE7" fill-opacity=".8"/>
+  <circle cx="244" cy="125" r="9" fill="#CCFBF1" fill-opacity=".8"/>
+  <circle cx="372" cy="338" r="9" fill="#CFFAFE" fill-opacity=".8"/>
+</svg>

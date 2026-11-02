@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Bridge nodes icon candidate">
+  <defs>
+    <linearGradient id="bg" x1="68" y1="36" x2="446" y2="480" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#0D2545"/>
+      <stop offset="1" stop-color="#123B60"/>
+    </linearGradient>
+    <linearGradient id="bridge" x1="115" y1="246" x2="397" y2="266" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#67E8F9"/>
+      <stop offset="1" stop-color="#2DD4BF"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#061426" flood-opacity=".36"/>
+    </filter>
+  </defs>
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#bg)"/>
+  <path d="M124 256H388" stroke="#07182E" stroke-opacity=".72" stroke-width="38" stroke-linecap="round"/>
+  <path d="M124 256H388" stroke="url(#bridge)" stroke-width="22" stroke-linecap="round"/>
+  <path d="M235 216l40 40-40 40M277 216l-40 40 40 40" fill="none" stroke="#F4FEFF" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+  <g filter="url(#shadow)">
+    <circle cx="111" cy="256" r="57" fill="#0B203C"/>
+    <circle cx="111" cy="256" r="43" fill="#38BDF8"/>
+    <circle cx="401" cy="256" r="57" fill="#0B203C"/>
+    <circle cx="401" cy="256" r="43" fill="#2DD4BF"/>
+  </g>
+  <circle cx="98" cy="243" r="12" fill="#BFF6FF" fill-opacity=".7"/>
+  <circle cx="388" cy="243" r="12" fill="#D8FFF8" fill-opacity=".65"/>
+</svg>

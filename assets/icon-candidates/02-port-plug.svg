@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Port plug icon candidate">
+  <defs>
+    <linearGradient id="bg" x1="48" y1="48" x2="462" y2="468" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#18273D"/>
+      <stop offset="1" stop-color="#263B50"/>
+    </linearGradient>
+    <linearGradient id="ring" x1="142" y1="116" x2="392" y2="398" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FDBA74"/>
+      <stop offset=".5" stop-color="#F59E0B"/>
+      <stop offset="1" stop-color="#FB7185"/>
+    </linearGradient>
+    <linearGradient id="plug" x1="105" y1="174" x2="374" y2="318" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#67E8F9"/>
+      <stop offset="1" stop-color="#22D3EE"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="15" stdDeviation="15" flood-color="#07111F" flood-opacity=".42"/>
+    </filter>
+  </defs>
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#bg)"/>
+  <circle cx="316" cy="256" r="132" fill="#0F1F31" stroke="#0A1626" stroke-width="18"/>
+  <circle cx="316" cy="256" r="91" fill="none" stroke="url(#ring)" stroke-width="24"/>
+  <rect x="258" y="212" width="115" height="88" rx="22" fill="#081525" stroke="#FDE68A" stroke-width="8"/>
+  <circle cx="296" cy="256" r="11" fill="#FDE68A"/>
+  <circle cx="337" cy="256" r="11" fill="#FDE68A"/>
+  <g filter="url(#shadow)">
+    <path d="M97 197h91v-28h35v28h36v118h-36v28h-35v-28H97z" fill="url(#plug)"/>
+    <path d="M101 256h157" stroke="#E7FCFF" stroke-width="10" stroke-linecap="round" stroke-dasharray="1 26"/>
+    <path d="M88 256H49M48 256l23-23M48 256l23 23" fill="none" stroke="#E7FCFF" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>
