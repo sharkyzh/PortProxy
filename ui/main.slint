@@ -26,6 +26,7 @@ export component MainWindow inherits Window {
     in-out property <string> config-path;
     in-out property <string> dialog-title;
     in-out property <bool> dialog-visible;
+    in-out property <[string]> listen-addresses;
     in-out property <string> form-name;
     in-out property <string> form-listen-address;
     in-out property <string> form-listen-port;
@@ -52,36 +53,10 @@ export component MainWindow inherits Window {
 
         HorizontalBox {
             spacing: 16px;
-            Text {
-                text: "局域网 TCP 端口转发";
-                font-size: 26px;
-                font-weight: 700;
-                color: #0f172a;
-                vertical-alignment: center;
-            }
             Rectangle { horizontal-stretch: 1; }
             Button { text: "新增规则"; clicked => { root.new-rule(); } }
             Button { text: "启动全部"; clicked => { root.start-all(); } }
             Button { text: "停止全部"; clicked => { root.stop-all(); } }
-        }
-
-        Rectangle {
-            height: 58px;
-            background: #fff7ed;
-            border-width: 1px;
-            border-color: #fed7aa;
-            border-radius: 8px;
-            HorizontalBox {
-                padding: 12px;
-                spacing: 8px;
-                Text { text: "⚠"; font-size: 20px; color: #c2410c; vertical-alignment: center; }
-                Text {
-                    text: "默认监听 0.0.0.0（所有网卡）。请确认 Windows 防火墙和转发目标的访问安全；空白白名单表示允许所有来源。";
-                    color: #9a3412;
-                    vertical-alignment: center;
-                    horizontal-stretch: 1;
-                }
-            }
         }
 
         Rectangle {
@@ -174,6 +149,7 @@ export component MainWindow inherits Window {
             width: 720px;
             height: 480px;
             dialog-visible: root.dialog-visible;
+            listen-addresses <=> root.listen-addresses;
             form-name <=> root.form-name;
             form-listen-address <=> root.form-listen-address;
             form-listen-port <=> root.form-listen-port;

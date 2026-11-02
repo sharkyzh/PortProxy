@@ -1,7 +1,8 @@
-import { Button, CheckBox, LineEdit, VerticalBox, HorizontalBox } from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, LineEdit, VerticalBox, HorizontalBox } from "std-widgets.slint";
 
 export component RuleDialog inherits Rectangle {
     in-out property <bool> dialog-visible: false;
+    in-out property <[string]> listen-addresses;
     in-out property <string> form-name;
     in-out property <string> form-listen-address;
     in-out property <string> form-listen-port;
@@ -42,7 +43,10 @@ export component RuleDialog inherits Rectangle {
         HorizontalBox {
             spacing: 8px;
             Text { text: "监听地址"; width: 120px; vertical-alignment: center; }
-            LineEdit { text <=> root.form-listen-address; placeholder-text: "0.0.0.0"; }
+            ComboBox {
+                model: root.listen-addresses;
+                current-value <=> root.form-listen-address;
+            }
             Text { text: "端口"; width: 45px; vertical-alignment: center; }
             LineEdit { text <=> root.form-listen-port; input-type: number; }
         }

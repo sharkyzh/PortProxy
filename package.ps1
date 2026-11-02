@@ -121,10 +121,6 @@ $script:TranscriptStarted = $false
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding -ArgumentList $false
 $script:RunTestsOverride = $null
 $script:ZipOverride = $null
-$script:ProgressMode = 'Unknown'
-$script:ProgressPercent = 0
-$script:ProgressStatus = ''
-$script:ProgressFooterRow = -1
 $script:IsFileInvocation = $false
 
 $commandLineArgs = [Environment]::GetCommandLineArgs()
@@ -258,9 +254,8 @@ function Write-StepHeader {
 }
 
 function Write-Phase {
-    param([int]$Index, [int]$Total, [string]$Title, [int]$Percent)
+    param([int]$Index, [int]$Total, [string]$Title)
     Write-StepHeader -Index $Index -Total $Total -Title $Title
-    Set-Progress -Percent $Percent -Status $Title
 }
 
 function Write-Info {
@@ -286,157 +281,6 @@ function Write-Warn {
 function Write-Err {
     param([string]$Text)
     Write-Host ("  x  " + $Text) -ForegroundColor Red
-}
-
-# 打包阶段保留终端底部一行进度页脚；普通输出前清除、输出后恢复。
-function Get-ProgressText {
-    $barWidth = 28
-    $filledWidth = [int][Math]::Floor($script:ProgressPercent * $barWidth / 100)
-    $bar = (('#' * $filledWidth) -join '') + (('-' * ($barWidth - $filledWidth)) -join '')
-    return ("  TCP Forwarder 打包 [{0}] {1,3}% {2}" -f $bar, $script:ProgressPercent, $script:ProgressStatus)
-}
-
-function Test-ProgressFooterHost {
-    try {
-        return (-not [Console]::IsOutputRedirected -and [Console]::WindowWidth -gt 1 -and [Console]::WindowHeight -gt 1)
-    } catch {
-        return $false
-    }
-}
-
-function Get-ProgressFooterRow {
-    $row = [Console]::WindowTop + [Console]::WindowHeight - 1
-    return [Math]::Min($row, [Console]::BufferHeight - 1)
-}
-
-function Clear-ProgressFooter {
-    if ($script:ProgressMode -ne 'Footer') {
-        return $true
-    }
-
-    try {
-        $windowWidth = [Console]::WindowWidth
-        $clearWidth = [Math]::Max(1, $windowWidth - 1)
-        $savedLeft = [Math]::Min([Console]::CursorLeft, [Console]::BufferWidth - 1)
-        $savedTop = [Math]::Min([Console]::CursorTop, [Console]::BufferHeight - 1)
-        $row = $script:ProgressFooterRow
-        if ($row -lt [Console]::WindowTop -or $row -ge ([Console]::WindowTop + [Console]::WindowHeight)) {
-            $row = Get-ProgressFooterRow
-        }
-
-        [Console]::SetCursorPosition(0, $row)
-        [Console]::Write((' ' * $clearWidth))
-        [Console]::SetCursorPosition($savedLeft, $savedTop)
-        return $true
-    } catch {
-        $script:ProgressMode = 'Text'
-        return $false
-    }
-}
-
-function Render-ProgressFooter {
-    if ($script:ProgressMode -ne 'Footer') {
-        return $false
-    }
-
-    try {
-        $windowWidth = [Console]::WindowWidth
-        $clearWidth = [Math]::Max(1, $windowWidth - 1)
-        $savedLeft = [Math]::Min([Console]::CursorLeft, [Console]::BufferWidth - 1)
-        $savedTop = [Math]::Min([Console]::CursorTop, [Console]::BufferHeight - 1)
-        $row = Get-ProgressFooterRow
-        $line = Get-ProgressText
-        if ($line.Length -gt $clearWidth) {
-            $line = $line.Substring(0, $clearWidth)
-        }
-
-        [Console]::SetCursorPosition(0, $row)
-        [Console]::Write((' ' * $clearWidth))
-        [Console]::SetCursorPosition(0, $row)
-        $hostParameters = @{
-            Object = $line
-            ForegroundColor = [ConsoleColor]::Cyan
-            NoNewline = $true
-        }
-        Microsoft.PowerShell.Utility\Write-Host @hostParameters
-        [Console]::SetCursorPosition($savedLeft, $savedTop)
-        $script:ProgressFooterRow = $row
-        return $true
-    } catch {
-        $script:ProgressMode = 'Text'
-        return $false
-    }
-}
-
-function Write-ConsoleLine {
-    param(
-        [Parameter(Position = 0, ValueFromRemainingArguments = $true)]
-        [object[]]$Object,
-        [ConsoleColor]$ForegroundColor,
-        [ConsoleColor]$BackgroundColor,
-        [switch]$NoNewline,
-        [string]$Separator = ' '
-    )
-
-    $footerActive = $script:ProgressMode -eq 'Footer'
-    if ($footerActive) {
-        [void](Clear-ProgressFooter)
-    }
-
-    $hostParameters = @{ Object = $Object; Separator = $Separator }
-    if ($PSBoundParameters.ContainsKey('ForegroundColor')) {
-        $hostParameters['ForegroundColor'] = $ForegroundColor
-    }
-    if ($PSBoundParameters.ContainsKey('BackgroundColor')) {
-        $hostParameters['BackgroundColor'] = $BackgroundColor
-    }
-    if ($NoNewline) {
-        $hostParameters['NoNewline'] = $true
-    }
-    Microsoft.PowerShell.Utility\Write-Host @hostParameters
-
-    if ($footerActive -and $script:ProgressMode -eq 'Footer') {
-        [void](Render-ProgressFooter)
-    }
-}
-
-function Write-Host {
-    param(
-        [Parameter(Position = 0, ValueFromRemainingArguments = $true)]
-        [object[]]$Object,
-        [ConsoleColor]$ForegroundColor,
-        [ConsoleColor]$BackgroundColor,
-        [switch]$NoNewline,
-        [string]$Separator = ' '
-    )
-
-    Write-ConsoleLine @PSBoundParameters
-}
-
-function Set-Progress {
-    param([int]$Percent, [string]$Status)
-
-    $script:ProgressPercent = [Math]::Max(0, [Math]::Min(100, $Percent))
-    $script:ProgressStatus = $Status
-
-    if ($script:ProgressMode -eq 'Unknown') {
-        $script:ProgressMode = if (Test-ProgressFooterHost) { 'Footer' } else { 'Text' }
-    }
-
-    if ($script:ProgressMode -eq 'Footer') {
-        if (Render-ProgressFooter) {
-            return
-        }
-    }
-
-    Write-ConsoleLine -Object (Get-ProgressText) -ForegroundColor Cyan
-}
-
-function Complete-Progress {
-    if ($script:ProgressMode -eq 'Footer') {
-        [void](Clear-ProgressFooter)
-    }
-    $script:ProgressMode = 'Completed'
 }
 
 # ===========================================================================
@@ -1122,7 +966,21 @@ function Invoke-Native {
             if ($writer) {
                 $writer.WriteLine($line)
             }
-            Write-Host $line
+
+            if ([string]::IsNullOrEmpty($line)) {
+                Write-Host ''
+            } else {
+                $outputColor = if ($line -match '^\s*error(\[|:)') {
+                    [ConsoleColor]::Red
+                } elseif ($line -match '^\s*warning(\[|:)') {
+                    [ConsoleColor]::Yellow
+                } elseif ($line -match '^\s*Finished') {
+                    [ConsoleColor]::Green
+                } else {
+                    [ConsoleColor]::DarkGray
+                }
+                Write-Host ('     ' + $line) -ForegroundColor $outputColor
+            }
 
             if ($line -match 'link\.exe.*not found|LNK1104.*link\.exe') {
                 $detectedLinkerMissing = $true
@@ -1532,14 +1390,14 @@ function Invoke-PackageBuild {
 
     $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 
-    Write-Phase -Index 1 -Total 6 -Title '检查构建环境' -Percent 5
+    Write-Phase -Index 1 -Total 5 -Title '检查构建环境'
     Test-TargetInstalled -Triple $Config.Target
     Test-MsvcToolchain -Triple $Config.Target
     Test-RunningInstance
 
     $manifestPath = [IO.Path]::Combine($script:ProjectRoot, 'Cargo.toml')
 
-    Write-Phase -Index 2 -Total 6 -Title '运行测试' -Percent 22
+    Write-Phase -Index 2 -Total 5 -Title '运行测试'
     if ($Config.RunTests) {
         $testArguments = @('test', '--manifest-path', $manifestPath)
         if ($preset['BuildProfile'] -eq 'release') {
@@ -1567,7 +1425,7 @@ function Invoke-PackageBuild {
         Write-Info '已跳过测试（可在高级设置中开启）。'
     }
 
-    Write-Phase -Index 3 -Total 6 -Title '编译构建' -Percent 42
+    Write-Phase -Index 3 -Total 5 -Title '编译构建'
     if ($Config.Clean) {
         Invoke-Native `
             -FilePath 'cargo' `
@@ -1603,7 +1461,7 @@ function Invoke-PackageBuild {
     $buildDirectory = Get-BuildOutputDirectory -Config $Config
     Write-Ok ("构建输出：{0}" -f $buildDirectory)
 
-    Write-Phase -Index 4 -Total 6 -Title '整理发布产物' -Percent 68
+    Write-Phase -Index 4 -Total 5 -Title '整理发布产物'
     New-StagePackage `
         -Config $Config `
         -BuildDirectory $buildDirectory `
@@ -1611,7 +1469,7 @@ function Invoke-PackageBuild {
         -PackageVersion $packageVersion `
         -PackageFileName $(if ($Config.Zip) { $zipBaseName + '.zip' } else { $null })
 
-    Write-Phase -Index 5 -Total 6 -Title '生成压缩包' -Percent 86
+    Write-Phase -Index 5 -Total 5 -Title '生成压缩包'
     $hash = $null
     if ($Config.Zip) {
         $hash = New-ZipArchive -StageDirectory $stageDirectory -ZipPath $zipPath
@@ -1622,7 +1480,6 @@ function Invoke-PackageBuild {
     }
 
     $stopwatch.Stop()
-    Write-Phase -Index 6 -Total 6 -Title '打包完成' -Percent 100
 
     Show-Result `
         -Config $Config `
@@ -1701,7 +1558,6 @@ try {
         }
     }
 } finally {
-    Complete-Progress
     if ($script:TranscriptStarted) {
         try { Stop-Transcript | Out-Null } catch { }
     }

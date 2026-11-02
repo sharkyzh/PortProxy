@@ -1,6 +1,7 @@
 #[cfg(windows)]
 use crate::platform::set_window_icon;
 use crate::platform::{TrayEvent, TrayHandle};
+use if_addrs::get_if_addrs;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
 use std::collections::{HashMap, HashSet};
 use std::sync::{mpsc::Receiver, Arc, Mutex};
@@ -104,6 +105,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         tray_notified_failures: HashSet::new(),
     }));
 
+    set_listen_address_options(&window, None);
     window.set_config_path(config_path.into());
     window.set_notice(notice.into());
     window.set_recent_logs("".into());
@@ -263,6 +265,7 @@ fn begin_new_rule(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
         state.editing_id = None;
         state.notice.clear();
     }
+    set_listen_address_options(window, None);
     window.set_dialog_title("新增规则".into());
     window.set_form_name("".into());
     window.set_form_listen_address("0.0.0.0".into());
@@ -293,6 +296,7 @@ fn begin_edit_rule(window: &MainWindow, state: &Arc<Mutex<AppState>>, id: String
         state.editing_id = Some(rule.id.clone());
         state.notice.clear();
     }
+    set_listen_address_options(window, Some(&rule.listen_address));
     window.set_dialog_title("编辑规则".into());
     window.set_form_name(rule.name.into());
     window.set_form_listen_address(rule.listen_address.into());
@@ -769,6 +773,25 @@ fn set_notice(window: &MainWindow, state: &Arc<Mutex<AppState>>, message: String
         state.notice = visible.clone();
     }
     window.set_notice(visible.into());
+}
+
+fn set_listen_address_options(window: &MainWindow, preferred: Option<&str>) {
+    let mut addresses = get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|interface| interface.ip().to_string())
+        .filter(|address| address != "0.0.0.0")
+        .collect::<Vec<_>>();
+    if let Some(preferred) = preferred.filter(|address| !address.trim().is_empty()) {
+        addresses.push(preferred.to_owned());
+    }
+    addresses.sort_unstable();
+    addresses.dedup();
+
+    let mut options = Vec::with_capacity(addresses.len() + 1);
+    options.push(SharedString::from("0.0.0.0"));
+    options.extend(addresses.into_iter().map(SharedString::from));
+    window.set_listen_addresses(ModelRc::new(VecModel::from(options)));
 }
 
 fn parse_u16(value: &str, field: &str) -> Result<u16, String> {
