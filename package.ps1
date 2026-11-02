@@ -6,7 +6,7 @@
 .DESCRIPTION
     本脚本为团队提供统一、可重复的 Windows 打包流程：
       1. 选择打包环境（开发 / 测试 / 生产）；
-      2. 选择需要打包的产物（主程序、配置、文档、图标、日志目录）；
+      2. 选择需要打包的附加产物（配置、文档、日志目录），主程序始终打包；
       3. 调整目标平台、输出目录、版本号、测试、压缩等参数；
       4. 展示配置摘要并确认；
       5. 依次执行环境检查、测试、构建、整理产物、压缩归档，并给出结果摘要。
@@ -21,8 +21,8 @@
     打包环境：dev（开发）、test（测试）、prod（生产，默认）。
 
 .PARAMETER Artifacts
-    需要打包的产物：exe、config、readme、icon、logs，可多选。
-    默认：exe,config,readme,logs。主程序 exe 为必选。
+    可选附加产物：config、readme、logs，可多选；主程序 exe 始终自动打包。
+    默认：config。
 
 .PARAMETER Target
     Rust 目标平台。默认 x86_64-pc-windows-msvc。
@@ -69,7 +69,7 @@ param(
     [ValidateSet('dev', 'test', 'prod')]
     [string]$Environment,
 
-    [ValidateSet('exe', 'config', 'readme', 'icon', 'logs')]
+    [ValidateSet('config', 'readme', 'logs')]
     [string[]]$Artifacts,
 
     [string]$Target,
@@ -113,7 +113,7 @@ if ([string]::IsNullOrWhiteSpace($script:ProjectRoot)) {
 }
 
 $script:ProductName = 'tcp-forwarder'
-$script:DefaultArtifacts = @('exe', 'config', 'readme', 'logs')
+$script:DefaultArtifacts = @('config')
 $script:Warnings = New-Object System.Collections.Generic.List[string]
 $script:LogPath = $null
 $script:NativeLogPath = $null
@@ -121,6 +121,10 @@ $script:TranscriptStarted = $false
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding -ArgumentList $false
 $script:RunTestsOverride = $null
 $script:ZipOverride = $null
+$script:ProgressMode = 'Unknown'
+$script:ProgressPercent = 0
+$script:ProgressStatus = ''
+$script:ProgressFooterRow = -1
 $script:IsFileInvocation = $false
 
 $commandLineArgs = [Environment]::GetCommandLineArgs()
@@ -174,10 +178,9 @@ $script:EnvironmentPresets = [ordered]@{
 }
 
 $script:ArtifactCatalog = [ordered]@{
-    exe    = @{ Label = '主程序 tcp-forwarder.exe'; Required = $true;  Description = '编译生成的 Windows 可执行文件（必选）。' }
+    exe    = @{ Label = '主程序 tcp-forwarder.exe'; Required = $true;  Description = '编译生成的 Windows 可执行文件（始终打包）。' }
     config = @{ Label = '默认配置文件 config.json';  Required = $false; Description = '首次运行时使用的空规则配置。' }
     readme = @{ Label = '使用说明 README.md';       Required = $false; Description = '复制项目根目录的 README.md。' }
-    icon   = @{ Label = '应用图标 assets/tcp-forwarder.ico'; Required = $false; Description = '附带图标文件，便于创建快捷方式。' }
     logs   = @{ Label = '日志目录 logs/';           Required = $false; Description = '预留运行日志目录。' }
 }
 
@@ -285,13 +288,155 @@ function Write-Err {
     Write-Host ("  x  " + $Text) -ForegroundColor Red
 }
 
+# 打包阶段保留终端底部一行进度页脚；普通输出前清除、输出后恢复。
+function Get-ProgressText {
+    $barWidth = 28
+    $filledWidth = [int][Math]::Floor($script:ProgressPercent * $barWidth / 100)
+    $bar = (('#' * $filledWidth) -join '') + (('-' * ($barWidth - $filledWidth)) -join '')
+    return ("  TCP Forwarder 打包 [{0}] {1,3}% {2}" -f $bar, $script:ProgressPercent, $script:ProgressStatus)
+}
+
+function Test-ProgressFooterHost {
+    try {
+        return (-not [Console]::IsOutputRedirected -and [Console]::WindowWidth -gt 1 -and [Console]::WindowHeight -gt 1)
+    } catch {
+        return $false
+    }
+}
+
+function Get-ProgressFooterRow {
+    $row = [Console]::WindowTop + [Console]::WindowHeight - 1
+    return [Math]::Min($row, [Console]::BufferHeight - 1)
+}
+
+function Clear-ProgressFooter {
+    if ($script:ProgressMode -ne 'Footer') {
+        return $true
+    }
+
+    try {
+        $windowWidth = [Console]::WindowWidth
+        $clearWidth = [Math]::Max(1, $windowWidth - 1)
+        $savedLeft = [Math]::Min([Console]::CursorLeft, [Console]::BufferWidth - 1)
+        $savedTop = [Math]::Min([Console]::CursorTop, [Console]::BufferHeight - 1)
+        $row = $script:ProgressFooterRow
+        if ($row -lt [Console]::WindowTop -or $row -ge ([Console]::WindowTop + [Console]::WindowHeight)) {
+            $row = Get-ProgressFooterRow
+        }
+
+        [Console]::SetCursorPosition(0, $row)
+        [Console]::Write((' ' * $clearWidth))
+        [Console]::SetCursorPosition($savedLeft, $savedTop)
+        return $true
+    } catch {
+        $script:ProgressMode = 'Text'
+        return $false
+    }
+}
+
+function Render-ProgressFooter {
+    if ($script:ProgressMode -ne 'Footer') {
+        return $false
+    }
+
+    try {
+        $windowWidth = [Console]::WindowWidth
+        $clearWidth = [Math]::Max(1, $windowWidth - 1)
+        $savedLeft = [Math]::Min([Console]::CursorLeft, [Console]::BufferWidth - 1)
+        $savedTop = [Math]::Min([Console]::CursorTop, [Console]::BufferHeight - 1)
+        $row = Get-ProgressFooterRow
+        $line = Get-ProgressText
+        if ($line.Length -gt $clearWidth) {
+            $line = $line.Substring(0, $clearWidth)
+        }
+
+        [Console]::SetCursorPosition(0, $row)
+        [Console]::Write((' ' * $clearWidth))
+        [Console]::SetCursorPosition(0, $row)
+        $hostParameters = @{
+            Object = $line
+            ForegroundColor = [ConsoleColor]::Cyan
+            NoNewline = $true
+        }
+        Microsoft.PowerShell.Utility\Write-Host @hostParameters
+        [Console]::SetCursorPosition($savedLeft, $savedTop)
+        $script:ProgressFooterRow = $row
+        return $true
+    } catch {
+        $script:ProgressMode = 'Text'
+        return $false
+    }
+}
+
+function Write-ConsoleLine {
+    param(
+        [Parameter(Position = 0, ValueFromRemainingArguments = $true)]
+        [object[]]$Object,
+        [ConsoleColor]$ForegroundColor,
+        [ConsoleColor]$BackgroundColor,
+        [switch]$NoNewline,
+        [string]$Separator = ' '
+    )
+
+    $footerActive = $script:ProgressMode -eq 'Footer'
+    if ($footerActive) {
+        [void](Clear-ProgressFooter)
+    }
+
+    $hostParameters = @{ Object = $Object; Separator = $Separator }
+    if ($PSBoundParameters.ContainsKey('ForegroundColor')) {
+        $hostParameters['ForegroundColor'] = $ForegroundColor
+    }
+    if ($PSBoundParameters.ContainsKey('BackgroundColor')) {
+        $hostParameters['BackgroundColor'] = $BackgroundColor
+    }
+    if ($NoNewline) {
+        $hostParameters['NoNewline'] = $true
+    }
+    Microsoft.PowerShell.Utility\Write-Host @hostParameters
+
+    if ($footerActive -and $script:ProgressMode -eq 'Footer') {
+        [void](Render-ProgressFooter)
+    }
+}
+
+function Write-Host {
+    param(
+        [Parameter(Position = 0, ValueFromRemainingArguments = $true)]
+        [object[]]$Object,
+        [ConsoleColor]$ForegroundColor,
+        [ConsoleColor]$BackgroundColor,
+        [switch]$NoNewline,
+        [string]$Separator = ' '
+    )
+
+    Write-ConsoleLine @PSBoundParameters
+}
+
 function Set-Progress {
     param([int]$Percent, [string]$Status)
-    try {
-        Write-Progress -Id 1 -Activity 'TCP Forwarder 打包' -Status $Status -PercentComplete $Percent
-    } catch {
-        # 无界面宿主可能不支持进度条，忽略。
+
+    $script:ProgressPercent = [Math]::Max(0, [Math]::Min(100, $Percent))
+    $script:ProgressStatus = $Status
+
+    if ($script:ProgressMode -eq 'Unknown') {
+        $script:ProgressMode = if (Test-ProgressFooterHost) { 'Footer' } else { 'Text' }
     }
+
+    if ($script:ProgressMode -eq 'Footer') {
+        if (Render-ProgressFooter) {
+            return
+        }
+    }
+
+    Write-ConsoleLine -Object (Get-ProgressText) -ForegroundColor Cyan
+}
+
+function Complete-Progress {
+    if ($script:ProgressMode -eq 'Footer') {
+        [void](Clear-ProgressFooter)
+    }
+    $script:ProgressMode = 'Completed'
 }
 
 # ===========================================================================
@@ -363,46 +508,28 @@ function Read-YesNo {
 # ===========================================================================
 # 向导：环境选择
 # ===========================================================================
-function Write-MenuLine {
-    param(
-        [Parameter(Mandatory)][int]$Row,
-        [Parameter(Mandatory)][string]$Text,
-        [Parameter(Mandatory)][int]$ClearLength
-    )
-
-    [Console]::SetCursorPosition(0, $Row)
-    $line = $Text
-    if ($line.Length -lt $ClearLength) {
-        $line = $line.PadRight($ClearLength)
+function Clear-InteractiveMenu {
+    try {
+        [Console]::Clear()
+    } catch {
+        Clear-Host
     }
-    [Console]::Write($line)
-}
-
-# ===========================================================================
-# 向导：环境选择
-# ===========================================================================
-function Get-EnvironmentMenuLine {
-    param(
-        [Parameter(Mandatory)][string]$Key,
-        [Parameter(Mandatory)][int]$Index,
-        [Parameter(Mandatory)][string]$Current
-    )
-
-    $preset = $script:EnvironmentPresets[$Key]
-    $marker = if ($key -eq $Current) { '>' } else { ' ' }
-    $recommended = if ($key -eq 'prod') { '  [推荐]' } else { '' }
-    return ("   {0} {1}) {2} ({3}){4}" -f $marker, $Index, $preset['Label'], $Key, $recommended)
 }
 
 function Show-EnvironmentMenu {
-    param([string]$Current)
+    param(
+        [Parameter(Mandatory)][string]$Current,
+        [int]$ActiveIndex = -1
+    )
 
     $index = 0
     foreach ($key in $script:EnvironmentPresets.Keys) {
-        $index++
         $preset = $script:EnvironmentPresets[$key]
-        Write-Host (Get-EnvironmentMenuLine -Key $key -Index $index -Current $Current) -ForegroundColor White
+        $marker = if ($index -eq $ActiveIndex) { '>' } else { ' ' }
+        $recommended = if ($key -eq 'prod') { '  [推荐]' } else { '' }
+        Write-Host ("   {0} {1}) {2} ({3}){4}" -f $marker, ($index + 1), $preset['Label'], $key, $recommended) -ForegroundColor White
         Write-Host ("        " + $preset['Description']) -ForegroundColor DarkGray
+        $index++
     }
 }
 
@@ -416,96 +543,48 @@ function Read-EnvironmentChoice {
         $activeIndex = 0
     }
 
-    Write-Info '使用 ↑/↓ 移动，Enter 确认；也可使用数字键定位。'
-    $startRow = [Console]::CursorTop
-    Show-EnvironmentMenu -Current $keys[$activeIndex]
-    $menuEndRow = [Console]::CursorTop
-
-    $lineClearLength = 0
-    for ($index = 0; $index -lt $keys.Count; $index++) {
-        $lineLength = (Get-EnvironmentMenuLine -Key $keys[$index] -Index ($index + 1) -Current $keys[$activeIndex]).Length
-        if ($lineLength -gt $lineClearLength) {
-            $lineClearLength = $lineLength
-        }
-    }
-
     while ($true) {
+        Clear-InteractiveMenu
+        Write-StepHeader -Index 1 -Total 4 -Title '选择打包环境'
+        Write-Info '使用 ↑/↓ 移动，Enter 确认；也可使用数字键定位。'
+        Show-EnvironmentMenu -Current $Current -ActiveIndex $activeIndex
+
         $keyInfo = [Console]::ReadKey($true)
-
-        if ($keyInfo.Key -eq [ConsoleKey]::UpArrow -or $keyInfo.Key -eq [ConsoleKey]::DownArrow) {
-            $oldIndex = $activeIndex
-            if ($keyInfo.Key -eq [ConsoleKey]::UpArrow) {
-                $activeIndex = ($activeIndex - 1 + $keys.Count) % $keys.Count
-            } else {
-                $activeIndex = ($activeIndex + 1) % $keys.Count
-            }
-
-            if ($activeIndex -ne $oldIndex) {
-                $currentKey = $keys[$activeIndex]
-                for ($index = 0; $index -lt $keys.Count; $index++) {
-                    if ($index -eq $oldIndex -or $index -eq $activeIndex) {
-                        $line = Get-EnvironmentMenuLine -Key $keys[$index] -Index ($index + 1) -Current $currentKey
-                        Write-MenuLine -Row ($startRow + ($index * 2)) -Text $line -ClearLength $lineClearLength
-                    }
-                }
-                [Console]::SetCursorPosition(0, $menuEndRow)
-            }
+        if ($keyInfo.Key -eq [ConsoleKey]::UpArrow) {
+            $activeIndex = ($activeIndex - 1 + $keys.Count) % $keys.Count
             continue
         }
-
+        if ($keyInfo.Key -eq [ConsoleKey]::DownArrow) {
+            $activeIndex = ($activeIndex + 1) % $keys.Count
+            continue
+        }
         if ($keyInfo.Key -eq [ConsoleKey]::Enter) {
-            [Console]::SetCursorPosition(0, $menuEndRow)
             return $keys[$activeIndex]
         }
-
         if ([char]::IsDigit($keyInfo.KeyChar)) {
             $number = [int]::Parse([string]$keyInfo.KeyChar)
             if ($number -ge 1 -and $number -le $keys.Count) {
-                $oldIndex = $activeIndex
                 $activeIndex = $number - 1
-                if ($activeIndex -ne $oldIndex) {
-                    $currentKey = $keys[$activeIndex]
-                    foreach ($index in @($oldIndex, $activeIndex) | Select-Object -Unique) {
-                        $line = Get-EnvironmentMenuLine -Key $keys[$index] -Index ($index + 1) -Current $currentKey
-                        Write-MenuLine -Row ($startRow + ($index * 2)) -Text $line -ClearLength $lineClearLength
-                    }
-                    [Console]::SetCursorPosition(0, $menuEndRow)
-                }
             }
         }
     }
-}
-
-# ===========================================================================
-# 向导：产物选择
-# ===========================================================================
-function Get-ArtifactMenuLine {
-    param(
-        [Parameter(Mandatory)][string]$Key,
-        [Parameter(Mandatory)][int]$Index,
-        [Parameter(Mandatory)]$Selected,
-        [int]$ActiveIndex = -1
-    )
-
-    $item = $script:ArtifactCatalog[$Key]
-    $checked = ($Selected -contains $Key) -or $item['Required']
-    $mark = if ($checked) { '[x]' } else { '[ ]' }
-    $cursor = if ($ActiveIndex -eq ($Index - 1)) { '>' } else { ' ' }
-    $required = if ($item['Required']) { '（必选）' } else { '' }
-    return ("   {0} {1} {2}. {3}{4}" -f $cursor, $mark, $Index, $item['Label'], $required)
 }
 
 function Show-ArtifactMenu {
     param(
-        $Selected,
+        [Parameter(Mandatory)]$Selected,
         [int]$ActiveIndex = -1
     )
 
-    $keys = @($script:ArtifactCatalog.Keys)
+    $keys = @($script:ArtifactCatalog.Keys | Where-Object { $_ -ne 'exe' })
     for ($index = 0; $index -lt $keys.Count; $index++) {
         $key = $keys[$index]
         $item = $script:ArtifactCatalog[$key]
-        Write-Host (Get-ArtifactMenuLine -Key $key -Index ($index + 1) -Selected $Selected -ActiveIndex $ActiveIndex) -ForegroundColor White
+        $checked = ($Selected -contains $key) -or $item['Required']
+        $mark = if ($checked) { '[x]' } else { '[ ]' }
+        $cursor = if ($index -eq $ActiveIndex) { '>' } else { ' ' }
+        $required = if ($item['Required']) { '（必选）' } else { '' }
+        Write-Host ("   {0} {1} {2}. {3}{4}" -f $cursor, $mark, ($index + 1), $item['Label'], $required) -ForegroundColor White
         Write-Host ("        " + $item['Description']) -ForegroundColor DarkGray
     }
 }
@@ -514,106 +593,69 @@ function Read-ArtifactSelection {
     param($Selected)
 
     Assert-InteractiveHost
-    $keys = @($script:ArtifactCatalog.Keys)
+    $keys = @($script:ArtifactCatalog.Keys | Where-Object { $_ -ne 'exe' })
     $current = @($Selected)
     $activeIndex = 0
-
-    Write-Host ''
-    Write-Info '勾选需要放入发布包的产物。使用 ↑/↓ 移动，空格勾选/取消，Enter 确认。'
-    $startRow = [Console]::CursorTop
-    Show-ArtifactMenu -Selected $current -ActiveIndex $activeIndex
-    $menuEndRow = [Console]::CursorTop
-
-    $lineClearLength = 0
-    for ($index = 0; $index -lt $keys.Count; $index++) {
-        $lineLength = (Get-ArtifactMenuLine -Key $keys[$index] -Index ($index + 1) -Selected $current -ActiveIndex $activeIndex).Length
-        if ($lineLength -gt $lineClearLength) {
-            $lineClearLength = $lineLength
-        }
-    }
+    $statusMessage = $null
+    $statusIsWarning = $false
 
     while ($true) {
-        $keyInfo = [Console]::ReadKey($true)
-
-        if ($keyInfo.Key -eq [ConsoleKey]::UpArrow -or $keyInfo.Key -eq [ConsoleKey]::DownArrow) {
-            $oldIndex = $activeIndex
-            if ($keyInfo.Key -eq [ConsoleKey]::UpArrow) {
-                $activeIndex = ($activeIndex - 1 + $keys.Count) % $keys.Count
+        Clear-InteractiveMenu
+        Write-StepHeader -Index 2 -Total 4 -Title '选择打包产物'
+        Write-Info '勾选需要放入发布包的附加产物。主程序始终自动打包。使用 ↑/↓ 移动，空格勾选/取消，Enter 确认。'
+        if ($statusMessage) {
+            if ($statusIsWarning) {
+                Write-Warn $statusMessage
             } else {
-                $activeIndex = ($activeIndex + 1) % $keys.Count
+                Write-Ok $statusMessage
             }
+        }
+        Show-ArtifactMenu -Selected $current -ActiveIndex $activeIndex
 
-            foreach ($index in @($oldIndex, $activeIndex) | Select-Object -Unique) {
-                $line = Get-ArtifactMenuLine -Key $keys[$index] -Index ($index + 1) -Selected $current -ActiveIndex $activeIndex
-                Write-MenuLine -Row ($startRow + ($index * 2)) -Text $line -ClearLength $lineClearLength
-            }
-            [Console]::SetCursorPosition(0, $menuEndRow)
+        $keyInfo = [Console]::ReadKey($true)
+        $statusMessage = $null
+        $statusIsWarning = $false
+
+        if ($keyInfo.Key -eq [ConsoleKey]::UpArrow) {
+            $activeIndex = ($activeIndex - 1 + $keys.Count) % $keys.Count
             continue
         }
-
+        if ($keyInfo.Key -eq [ConsoleKey]::DownArrow) {
+            $activeIndex = ($activeIndex + 1) % $keys.Count
+            continue
+        }
         if ($keyInfo.Key -eq [ConsoleKey]::Spacebar) {
             $key = $keys[$activeIndex]
-            if ($key -eq 'exe') {
-                Write-Warn '主程序为必选产物，不能取消。'
-            } elseif ($current -contains $key) {
+            if ($current -contains $key) {
                 $current = @($current | Where-Object { $_ -ne $key })
             } else {
                 $current = @($current + $key)
             }
-
-            $line = Get-ArtifactMenuLine -Key $key -Index ($activeIndex + 1) -Selected $current -ActiveIndex $activeIndex
-            Write-MenuLine -Row ($startRow + ($activeIndex * 2)) -Text $line -ClearLength $lineClearLength
-            [Console]::SetCursorPosition(0, $menuEndRow)
             continue
         }
-
         if ($keyInfo.Key -eq [ConsoleKey]::Enter) {
-            [Console]::SetCursorPosition(0, $menuEndRow)
             break
         }
-
-        $command = $keyInfo.KeyChar.ToString().ToLowerInvariant()
-        if ($command -eq 'r') {
+        if ($keyInfo.KeyChar -eq 'r' -or $keyInfo.KeyChar -eq 'R') {
             $current = @($script:DefaultArtifacts)
-            Write-Ok '已恢复推荐产物组合。'
-            for ($index = 0; $index -lt $keys.Count; $index++) {
-                $line = Get-ArtifactMenuLine -Key $keys[$index] -Index ($index + 1) -Selected $current -ActiveIndex $activeIndex
-                Write-MenuLine -Row ($startRow + ($index * 2)) -Text $line -ClearLength $lineClearLength
-            }
-            [Console]::SetCursorPosition(0, $menuEndRow)
+            $statusMessage = '已恢复推荐产物组合。'
             continue
         }
-
-        if ($command -eq 'a') {
+        if ($keyInfo.KeyChar -eq 'a' -or $keyInfo.KeyChar -eq 'A') {
             $current = @($keys)
-            for ($index = 0; $index -lt $keys.Count; $index++) {
-                $line = Get-ArtifactMenuLine -Key $keys[$index] -Index ($index + 1) -Selected $current -ActiveIndex $activeIndex
-                Write-MenuLine -Row ($startRow + ($index * 2)) -Text $line -ClearLength $lineClearLength
-            }
-            [Console]::SetCursorPosition(0, $menuEndRow)
+            $statusMessage = '已选择全部产物。'
             continue
         }
-
         if ([char]::IsDigit($keyInfo.KeyChar)) {
             $number = [int]::Parse([string]$keyInfo.KeyChar)
             if ($number -ge 1 -and $number -le $keys.Count) {
-                $oldIndex = $activeIndex
                 $activeIndex = $number - 1
-                foreach ($index in @($oldIndex, $activeIndex) | Select-Object -Unique) {
-                    $line = Get-ArtifactMenuLine -Key $keys[$index] -Index ($index + 1) -Selected $current -ActiveIndex $activeIndex
-                    Write-MenuLine -Row ($startRow + ($index * 2)) -Text $line -ClearLength $lineClearLength
-                }
-                [Console]::SetCursorPosition(0, $menuEndRow)
             }
         }
     }
 
-    if (-not ($current -contains 'exe')) {
-        $current = @('exe') + $current
-    }
-    return @($keys | Where-Object { $current -contains $_ })
+    return @('exe') + @($keys | Where-Object { $current -contains $_ })
 }
-
 # ===========================================================================
 # 向导：高级参数
 # ===========================================================================
@@ -1272,19 +1314,6 @@ function New-StagePackage {
         }
     }
 
-    if ($Config.Artifacts -contains 'icon') {
-        $iconSource = [IO.Path]::Combine($script:ProjectRoot, 'assets\tcp-forwarder.ico')
-        if (Test-Path -LiteralPath $iconSource) {
-            $iconDirectory = [IO.Path]::Combine($StageDirectory, 'assets')
-            New-Item -ItemType Directory -Path $iconDirectory -Force | Out-Null
-            Copy-Item -LiteralPath $iconSource -Destination ([IO.Path]::Combine($iconDirectory, 'tcp-forwarder.ico')) -Force
-            Write-Ok '已复制应用图标 assets/tcp-forwarder.ico'
-        } else {
-            Write-Warn '缺少 assets\tcp-forwarder.ico，已跳过。'
-            $script:Warnings.Add('未找到 assets/tcp-forwarder.ico，发布包中不包含图标文件。')
-        }
-    }
-
     if ($Config.Artifacts -contains 'logs') {
         $logsDirectory = [IO.Path]::Combine($StageDirectory, 'logs')
         New-Item -ItemType Directory -Path $logsDirectory -Force | Out-Null
@@ -1593,7 +1622,6 @@ function Invoke-PackageBuild {
     }
 
     $stopwatch.Stop()
-    Set-Progress -Percent 100 -Status '完成'
     Write-Phase -Index 6 -Total 6 -Title '打包完成' -Percent 100
 
     Show-Result `
@@ -1673,10 +1701,10 @@ try {
         }
     }
 } finally {
+    Complete-Progress
     if ($script:TranscriptStarted) {
         try { Stop-Transcript | Out-Null } catch { }
     }
-    try { Write-Progress -Id 1 -Activity 'TCP Forwarder 打包' -Completed } catch { }
 }
 
 # 通过 package.cmd 或 pwsh -File 调用时返回真实退出码；

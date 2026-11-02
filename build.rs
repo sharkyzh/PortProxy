@@ -10,7 +10,7 @@ fn main() {
         let mut resource = winresource::WindowsResource::new();
         resource.set_icon("assets/tcp-forwarder.ico");
         resource.set("ProductName", "TCP Forwarder");
-        resource.set("FileDescription", "Lightweight LAN TCP port forwarder");
+        resource.set("FileDescription", "TCP Forwarder");
         resource.set("OriginalFilename", "tcp-forwarder.exe");
         resource
             .compile()
