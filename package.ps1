@@ -363,6 +363,37 @@ function Read-YesNo {
 # ===========================================================================
 # 向导：环境选择
 # ===========================================================================
+function Write-MenuLine {
+    param(
+        [Parameter(Mandatory)][int]$Row,
+        [Parameter(Mandatory)][string]$Text,
+        [Parameter(Mandatory)][int]$ClearLength
+    )
+
+    [Console]::SetCursorPosition(0, $Row)
+    $line = $Text
+    if ($line.Length -lt $ClearLength) {
+        $line = $line.PadRight($ClearLength)
+    }
+    [Console]::Write($line)
+}
+
+# ===========================================================================
+# 向导：环境选择
+# ===========================================================================
+function Get-EnvironmentMenuLine {
+    param(
+        [Parameter(Mandatory)][string]$Key,
+        [Parameter(Mandatory)][int]$Index,
+        [Parameter(Mandatory)][string]$Current
+    )
+
+    $preset = $script:EnvironmentPresets[$Key]
+    $marker = if ($key -eq $Current) { '>' } else { ' ' }
+    $recommended = if ($key -eq 'prod') { '  [推荐]' } else { '' }
+    return ("   {0} {1}) {2} ({3}){4}" -f $marker, $Index, $preset['Label'], $Key, $recommended)
+}
+
 function Show-EnvironmentMenu {
     param([string]$Current)
 
@@ -370,9 +401,7 @@ function Show-EnvironmentMenu {
     foreach ($key in $script:EnvironmentPresets.Keys) {
         $index++
         $preset = $script:EnvironmentPresets[$key]
-        $marker = if ($key -eq $Current) { '>' } else { ' ' }
-        $recommended = if ($key -eq 'prod') { '  [推荐]' } else { '' }
-        Write-Host ("   {0} {1}) {2} ({3}){4}" -f $marker, $index, $preset['Label'], $key, $recommended) -ForegroundColor White
+        Write-Host (Get-EnvironmentMenuLine -Key $key -Index $index -Current $Current) -ForegroundColor White
         Write-Host ("        " + $preset['Description']) -ForegroundColor DarkGray
     }
 }
@@ -382,42 +411,101 @@ function Read-EnvironmentChoice {
 
     Assert-InteractiveHost
     $keys = @($script:EnvironmentPresets.Keys)
+    $activeIndex = [array]::IndexOf($keys, $Current)
+    if ($activeIndex -lt 0) {
+        $activeIndex = 0
+    }
+
+    Write-Info '使用 ↑/↓ 移动，Enter 确认；也可使用数字键定位。'
+    $startRow = [Console]::CursorTop
+    Show-EnvironmentMenu -Current $keys[$activeIndex]
+    $menuEndRow = [Console]::CursorTop
+
+    $lineClearLength = 0
+    for ($index = 0; $index -lt $keys.Count; $index++) {
+        $lineLength = (Get-EnvironmentMenuLine -Key $keys[$index] -Index ($index + 1) -Current $keys[$activeIndex]).Length
+        if ($lineLength -gt $lineClearLength) {
+            $lineClearLength = $lineLength
+        }
+    }
 
     while ($true) {
-        Show-EnvironmentMenu -Current $Current
-        $defaultIndex = ([array]::IndexOf($keys, $Current)) + 1
-        $raw = Read-Host ("  请选择打包环境 [1-{0}，回车保持 {1}]" -f $keys.Count, $defaultIndex)
-        if ([string]::IsNullOrWhiteSpace($raw)) {
-            return $Current
+        $keyInfo = [Console]::ReadKey($true)
+
+        if ($keyInfo.Key -eq [ConsoleKey]::UpArrow -or $keyInfo.Key -eq [ConsoleKey]::DownArrow) {
+            $oldIndex = $activeIndex
+            if ($keyInfo.Key -eq [ConsoleKey]::UpArrow) {
+                $activeIndex = ($activeIndex - 1 + $keys.Count) % $keys.Count
+            } else {
+                $activeIndex = ($activeIndex + 1) % $keys.Count
+            }
+
+            if ($activeIndex -ne $oldIndex) {
+                $currentKey = $keys[$activeIndex]
+                for ($index = 0; $index -lt $keys.Count; $index++) {
+                    if ($index -eq $oldIndex -or $index -eq $activeIndex) {
+                        $line = Get-EnvironmentMenuLine -Key $keys[$index] -Index ($index + 1) -Current $currentKey
+                        Write-MenuLine -Row ($startRow + ($index * 2)) -Text $line -ClearLength $lineClearLength
+                    }
+                }
+                [Console]::SetCursorPosition(0, $menuEndRow)
+            }
+            continue
         }
 
-        $value = $raw.Trim().ToLowerInvariant()
-        if ($keys -contains $value) {
-            return $value
+        if ($keyInfo.Key -eq [ConsoleKey]::Enter) {
+            [Console]::SetCursorPosition(0, $menuEndRow)
+            return $keys[$activeIndex]
         }
 
-        $number = 0
-        if ([int]::TryParse($value, [ref]$number) -and $number -ge 1 -and $number -le $keys.Count) {
-            return $keys[$number - 1]
+        if ([char]::IsDigit($keyInfo.KeyChar)) {
+            $number = [int]::Parse([string]$keyInfo.KeyChar)
+            if ($number -ge 1 -and $number -le $keys.Count) {
+                $oldIndex = $activeIndex
+                $activeIndex = $number - 1
+                if ($activeIndex -ne $oldIndex) {
+                    $currentKey = $keys[$activeIndex]
+                    foreach ($index in @($oldIndex, $activeIndex) | Select-Object -Unique) {
+                        $line = Get-EnvironmentMenuLine -Key $keys[$index] -Index ($index + 1) -Current $currentKey
+                        Write-MenuLine -Row ($startRow + ($index * 2)) -Text $line -ClearLength $lineClearLength
+                    }
+                    [Console]::SetCursorPosition(0, $menuEndRow)
+                }
+            }
         }
-        Write-Warn ("无效选择：{0}" -f $raw)
     }
 }
 
 # ===========================================================================
 # 向导：产物选择
 # ===========================================================================
+function Get-ArtifactMenuLine {
+    param(
+        [Parameter(Mandatory)][string]$Key,
+        [Parameter(Mandatory)][int]$Index,
+        [Parameter(Mandatory)]$Selected,
+        [int]$ActiveIndex = -1
+    )
+
+    $item = $script:ArtifactCatalog[$Key]
+    $checked = ($Selected -contains $Key) -or $item['Required']
+    $mark = if ($checked) { '[x]' } else { '[ ]' }
+    $cursor = if ($ActiveIndex -eq ($Index - 1)) { '>' } else { ' ' }
+    $required = if ($item['Required']) { '（必选）' } else { '' }
+    return ("   {0} {1} {2}. {3}{4}" -f $cursor, $mark, $Index, $item['Label'], $required)
+}
+
 function Show-ArtifactMenu {
-    param($Selected)
+    param(
+        $Selected,
+        [int]$ActiveIndex = -1
+    )
 
     $keys = @($script:ArtifactCatalog.Keys)
     for ($index = 0; $index -lt $keys.Count; $index++) {
         $key = $keys[$index]
         $item = $script:ArtifactCatalog[$key]
-        $checked = ($Selected -contains $key) -or $item['Required']
-        $mark = if ($checked) { '[x]' } else { '[ ]' }
-        $required = if ($item['Required']) { '（必选）' } else { '' }
-        Write-Host ("   {0} {1}. {2}{3}" -f $mark, ($index + 1), $item['Label'], $required) -ForegroundColor White
+        Write-Host (Get-ArtifactMenuLine -Key $key -Index ($index + 1) -Selected $Selected -ActiveIndex $ActiveIndex) -ForegroundColor White
         Write-Host ("        " + $item['Description']) -ForegroundColor DarkGray
     }
 }
@@ -428,52 +516,95 @@ function Read-ArtifactSelection {
     Assert-InteractiveHost
     $keys = @($script:ArtifactCatalog.Keys)
     $current = @($Selected)
+    $activeIndex = 0
+
+    Write-Host ''
+    Write-Info '勾选需要放入发布包的产物。使用 ↑/↓ 移动，空格勾选/取消，Enter 确认。'
+    $startRow = [Console]::CursorTop
+    Show-ArtifactMenu -Selected $current -ActiveIndex $activeIndex
+    $menuEndRow = [Console]::CursorTop
+
+    $lineClearLength = 0
+    for ($index = 0; $index -lt $keys.Count; $index++) {
+        $lineLength = (Get-ArtifactMenuLine -Key $keys[$index] -Index ($index + 1) -Selected $current -ActiveIndex $activeIndex).Length
+        if ($lineLength -gt $lineClearLength) {
+            $lineClearLength = $lineLength
+        }
+    }
 
     while ($true) {
-        Write-Host ''
-        Write-Info '勾选需要放入发布包的产物。'
-        Show-ArtifactMenu -Selected $current
-        $raw = Read-Host '  输入编号切换（多个用逗号分隔），r 恢复推荐，回车继续'
-        if ([string]::IsNullOrWhiteSpace($raw)) {
-            break
-        }
+        $keyInfo = [Console]::ReadKey($true)
 
-        $command = $raw.Trim().ToLowerInvariant()
-        if ($command -eq 'r' -or $command -eq 'reset' -or $command -eq '推荐') {
-            $current = @($script:DefaultArtifacts)
-            Write-Ok '已恢复推荐产物组合。'
-            continue
-        }
-        if ($command -eq 'a' -or $command -eq 'all' -or $command -eq '全部') {
-            $current = @($keys)
-            continue
-        }
-
-        $changed = $false
-        $parts = @($command -split '[,，\s]+' | Where-Object { $_ -ne '' })
-        foreach ($part in $parts) {
-            $number = 0
-            if (-not [int]::TryParse($part, [ref]$number) -or $number -lt 1 -or $number -gt $keys.Count) {
-                Write-Warn ("忽略无效编号：{0}" -f $part)
-                continue
+        if ($keyInfo.Key -eq [ConsoleKey]::UpArrow -or $keyInfo.Key -eq [ConsoleKey]::DownArrow) {
+            $oldIndex = $activeIndex
+            if ($keyInfo.Key -eq [ConsoleKey]::UpArrow) {
+                $activeIndex = ($activeIndex - 1 + $keys.Count) % $keys.Count
+            } else {
+                $activeIndex = ($activeIndex + 1) % $keys.Count
             }
 
-            $key = $keys[$number - 1]
+            foreach ($index in @($oldIndex, $activeIndex) | Select-Object -Unique) {
+                $line = Get-ArtifactMenuLine -Key $keys[$index] -Index ($index + 1) -Selected $current -ActiveIndex $activeIndex
+                Write-MenuLine -Row ($startRow + ($index * 2)) -Text $line -ClearLength $lineClearLength
+            }
+            [Console]::SetCursorPosition(0, $menuEndRow)
+            continue
+        }
+
+        if ($keyInfo.Key -eq [ConsoleKey]::Spacebar) {
+            $key = $keys[$activeIndex]
             if ($key -eq 'exe') {
                 Write-Warn '主程序为必选产物，不能取消。'
-                continue
-            }
-
-            if ($current -contains $key) {
+            } elseif ($current -contains $key) {
                 $current = @($current | Where-Object { $_ -ne $key })
             } else {
                 $current = @($current + $key)
             }
-            $changed = $true
+
+            $line = Get-ArtifactMenuLine -Key $key -Index ($activeIndex + 1) -Selected $current -ActiveIndex $activeIndex
+            Write-MenuLine -Row ($startRow + ($activeIndex * 2)) -Text $line -ClearLength $lineClearLength
+            [Console]::SetCursorPosition(0, $menuEndRow)
+            continue
         }
 
-        if ($changed) {
-            $current = @($keys | Where-Object { $current -contains $_ })
+        if ($keyInfo.Key -eq [ConsoleKey]::Enter) {
+            [Console]::SetCursorPosition(0, $menuEndRow)
+            break
+        }
+
+        $command = $keyInfo.KeyChar.ToString().ToLowerInvariant()
+        if ($command -eq 'r') {
+            $current = @($script:DefaultArtifacts)
+            Write-Ok '已恢复推荐产物组合。'
+            for ($index = 0; $index -lt $keys.Count; $index++) {
+                $line = Get-ArtifactMenuLine -Key $keys[$index] -Index ($index + 1) -Selected $current -ActiveIndex $activeIndex
+                Write-MenuLine -Row ($startRow + ($index * 2)) -Text $line -ClearLength $lineClearLength
+            }
+            [Console]::SetCursorPosition(0, $menuEndRow)
+            continue
+        }
+
+        if ($command -eq 'a') {
+            $current = @($keys)
+            for ($index = 0; $index -lt $keys.Count; $index++) {
+                $line = Get-ArtifactMenuLine -Key $keys[$index] -Index ($index + 1) -Selected $current -ActiveIndex $activeIndex
+                Write-MenuLine -Row ($startRow + ($index * 2)) -Text $line -ClearLength $lineClearLength
+            }
+            [Console]::SetCursorPosition(0, $menuEndRow)
+            continue
+        }
+
+        if ([char]::IsDigit($keyInfo.KeyChar)) {
+            $number = [int]::Parse([string]$keyInfo.KeyChar)
+            if ($number -ge 1 -and $number -le $keys.Count) {
+                $oldIndex = $activeIndex
+                $activeIndex = $number - 1
+                foreach ($index in @($oldIndex, $activeIndex) | Select-Object -Unique) {
+                    $line = Get-ArtifactMenuLine -Key $keys[$index] -Index ($index + 1) -Selected $current -ActiveIndex $activeIndex
+                    Write-MenuLine -Row ($startRow + ($index * 2)) -Text $line -ClearLength $lineClearLength
+                }
+                [Console]::SetCursorPosition(0, $menuEndRow)
+            }
         }
     }
 
