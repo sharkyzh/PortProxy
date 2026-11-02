@@ -1,5 +1,6 @@
 fn main() {
     println!("cargo:rerun-if-changed=assets/tcp-forwarder.ico");
+    println!("cargo:rerun-if-changed=ui/components.slint");
     println!("cargo:rerun-if-changed=ui/main.slint");
     println!("cargo:rerun-if-changed=ui/rule-dialog.slint");
 

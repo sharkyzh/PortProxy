@@ -1,4 +1,5 @@
-import { Button, LineEdit, ScrollView, VerticalBox, HorizontalBox } from "std-widgets.slint";
+import { ComboBox, ScrollView, VerticalBox, HorizontalBox } from "std-widgets.slint";
+import { AppButton, AppCheckBox, FilterChip, IconButton, LinkButton, MenuEntry, MiniButton, StatusBadge } from "components.slint";
 import { RuleDialog } from "rule-dialog.slint";
 
 export struct RuleRow {
@@ -7,9 +8,18 @@ export struct RuleRow {
     listen: string,
     target: string,
     status: string,
+    status_kind: string,
+    active: bool,
     connections: string,
-    traffic: string,
+    up: string,
+    down: string,
     error: string,
+}
+
+export struct LogRow {
+    time: string,
+    level: string,
+    message: string,
 }
 
 export component MainWindow inherits Window {
@@ -21,9 +31,25 @@ export component MainWindow inherits Window {
     background: #f1f5f9;
 
     in-out property <[RuleRow]> rules;
+    in-out property <[LogRow]> logs;
     in-out property <string> notice;
-    in-out property <string> recent-logs;
+    in-out property <bool> notice-warning;
     in-out property <string> config-path;
+    in-out property <string> search-query;
+    in-out property <string> filter-mode: "all";
+    in-out property <int> total-rules;
+    in-out property <int> running-rules;
+    in-out property <string> traffic-up;
+    in-out property <string> traffic-down;
+    in-out property <string> empty-title;
+    in-out property <string> empty-desc;
+    in-out property <bool> logs-expanded;
+    in-out property <bool> advanced-expanded;
+    in-out property <bool> menu-visible;
+    in-out property <int> menu-index;
+    in-out property <string> menu-rule-id;
+    in-out property <length> table-scroll-y;
+
     in-out property <string> dialog-title;
     in-out property <bool> dialog-visible;
     in-out property <[string]> listen-addresses;
@@ -36,6 +62,7 @@ export component MainWindow inherits Window {
     in-out property <string> form-max-connections;
     in-out property <string> form-connect-timeout;
     in-out property <string> form-allowed-clients;
+    in-out property <string> form-error;
 
     callback new-rule;
     callback edit-rule(string);
@@ -44,123 +71,758 @@ export component MainWindow inherits Window {
     callback start-all;
     callback stop-all;
     callback open-config;
+    callback open-log-file;
     callback save-rule;
     callback cancel-rule;
+    callback filters-changed;
+    callback clear-filters;
 
-    VerticalBox {
-        padding: 22px;
-        spacing: 14px;
+    property <length> menu-anchor-bottom: 157px + (root.menu-index * 54px) + root.table-scroll-y;
+    property <length> menu-y: root.menu-anchor-bottom + 70px > root.height - 8px
+        ? max(8px, root.menu-anchor-bottom - 104px)
+        : root.menu-anchor-bottom;
 
-        HorizontalBox {
-            spacing: 16px;
-            Rectangle { horizontal-stretch: 1; }
-            Button { text: "新增规则"; clicked => { root.new-rule(); } }
-            Button { text: "启动全部"; clicked => { root.start-all(); } }
-            Button { text: "停止全部"; clicked => { root.stop-all(); } }
+    FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                if (root.dialog-visible) {
+                    root.cancel-rule();
+                    return accept;
+                }
+                if (root.menu-visible) {
+                    root.menu-visible = false;
+                    return accept;
+                }
+                return reject;
+            }
+            return reject;
         }
 
-        Rectangle {
-            background: #ffffff;
-            border-width: 1px;
-            border-color: #e2e8f0;
-            border-radius: 10px;
-            vertical-stretch: 1;
-            VerticalBox {
-                padding: 12px;
-                spacing: 4px;
-                HorizontalBox {
-                    height: 34px;
-                    spacing: 8px;
-                    Text { text: "规则"; width: 170px; color: #64748b; }
-                    Text { text: "监听端点"; width: 170px; color: #64748b; }
-                    Text { text: "目标端点"; width: 180px; color: #64748b; }
-                    Text { text: "状态"; width: 100px; color: #64748b; }
-                    Text { text: "连接"; width: 60px; color: #64748b; }
-                    Text { text: "流量"; width: 130px; color: #64748b; }
-                    Text { text: "操作"; horizontal-stretch: 1; color: #64748b; }
+        VerticalLayout {
+            padding-top: 14px;
+            padding-bottom: 12px;
+            padding-left: 16px;
+            padding-right: 16px;
+            spacing: 10px;
+
+            // ---------- toolbar ----------
+            HorizontalLayout {
+                height: 30px;
+                spacing: 8px;
+
+                AppButton {
+                    label: "新增规则";
+                    icon: "plus";
+                    primary: true;
+                    clicked => { root.new-rule(); }
                 }
-                ScrollView {
-                    vertical-stretch: 1;
-                    VerticalBox {
-                        spacing: 4px;
-                        for row in root.rules: Rectangle {
-                            height: 58px;
-                            background: row.status == "运行中" ? #f0fdf4 : #f8fafc;
-                            border-radius: 6px;
-                            HorizontalBox {
-                                padding: 8px;
-                                spacing: 8px;
-                                VerticalBox { width: 170px; spacing: 2px;
-                                    Text { text: row.name; color: #0f172a; }
-                                    Text { text: row.error; color: #dc2626; font-size: 11px; overflow: elide; }
+
+                Rectangle {
+                    width: 190px;
+                    height: 30px;
+                    horizontal-stretch: 0;
+                    background: #ffffff;
+                    border-width: 1px;
+                    border-color: search-input.has-focus ? #60a5fa : #cbd5e1;
+                    border-radius: 7px;
+                    clip: true;
+
+                    animate border-color { duration: 100ms; }
+
+                    HorizontalLayout {
+                        cross-axis-alignment: center;
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 6px;
+
+                        Rectangle {
+                            width: 12px;
+                            height: 12px;
+                            horizontal-stretch: 0;
+                            background: transparent;
+
+                            Rectangle {
+                                width: 11px;
+                                height: 11px;
+                                border-width: 1.3px;
+                                border-color: #94a3b8;
+                                border-radius: 6px;
+                                background: transparent;
+                            }
+                            Path {
+                                x: 8px;
+                                y: 8px;
+                                width: 5px;
+                                height: 5px;
+                                commands: "M 0.5 0.5 L 4.5 4.5";
+                                stroke: #94a3b8;
+                                stroke-width: 1.3px;
+                                fill: transparent;
+                            }
+                        }
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            background: transparent;
+
+                            search-input := TextInput {
+                                width: 100%;
+                                height: 100%;
+                                text <=> root.search-query;
+                                single-line: true;
+                                color: #0f172a;
+                                font-size: 12.5px;
+                                vertical-alignment: center;
+                                edited => { root.filters-changed(); }
+                            }
+
+                            Text {
+                                visible: root.search-query == "" && !search-input.has-focus;
+                                text: "搜索规则或地址";
+                                width: 100%;
+                                height: 100%;
+                                color: #a3afbf;
+                                font-size: 12.5px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    width: chips.preferred-width + 4px;
+                    height: 30px;
+                    horizontal-stretch: 0;
+                    background: #e2e8f0;
+                    border-radius: 7px;
+
+                    chips := HorizontalLayout {
+                        padding: 2px;
+                        spacing: 2px;
+
+                        FilterChip {
+                            label: "全部";
+                            count: root.total-rules;
+                            active: root.filter-mode == "all";
+                            clicked => {
+                                root.filter-mode = "all";
+                                root.filters-changed();
+                            }
+                        }
+                        FilterChip {
+                            label: "运行中";
+                            count: root.running-rules;
+                            active: root.filter-mode == "running";
+                            clicked => {
+                                root.filter-mode = "running";
+                                root.filters-changed();
+                            }
+                        }
+                        FilterChip {
+                            label: "已停止";
+                            count: max(0, root.total-rules - root.running-rules);
+                            active: root.filter-mode == "stopped";
+                            clicked => {
+                                root.filter-mode = "stopped";
+                                root.filters-changed();
+                            }
+                        }
+                    }
+                }
+
+                Rectangle { horizontal-stretch: 1; background: transparent; }
+
+                AppButton {
+                    label: "启动全部";
+                    icon: "play";
+                    clicked => { root.start-all(); }
+                }
+                AppButton {
+                    label: "停止全部";
+                    icon: "stop";
+                    danger: true;
+                    clicked => { root.stop-all(); }
+                }
+            }
+
+            // ---------- summary ----------
+            HorizontalLayout {
+                height: 16px;
+                spacing: 7px;
+                cross-axis-alignment: center;
+
+                Text { text: "共"; color: #64748b; font-size: 11.5px; vertical-alignment: center; }
+                Text { text: root.total-rules; color: #334155; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
+                Text { text: "条规则"; color: #64748b; font-size: 11.5px; vertical-alignment: center; }
+                Text { text: "·"; color: #cbd5e1; font-size: 11.5px; vertical-alignment: center; }
+
+                Rectangle {
+                    width: 12px;
+                    height: 12px;
+                    horizontal-stretch: 0;
+                    border-radius: 6px;
+                    background: #22c55e29;
+
+                    Rectangle {
+                        x: 3px;
+                        y: 3px;
+                        width: 6px;
+                        height: 6px;
+                        border-radius: 3px;
+                        background: #22c55e;
+                    }
+                }
+                Text { text: root.running-rules; color: #334155; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
+                Text { text: "条运行中"; color: #64748b; font-size: 11.5px; vertical-alignment: center; }
+                Text { text: "·"; color: #cbd5e1; font-size: 11.5px; vertical-alignment: center; }
+                Text { text: "累计"; color: #64748b; font-size: 11.5px; vertical-alignment: center; }
+                Text { text: "↑"; color: #0284c7; font-size: 11.5px; vertical-alignment: center; }
+                Text { text: root.traffic-up; color: #334155; font-size: 11.5px; vertical-alignment: center; }
+                Text { text: "↓"; color: #7c3aed; font-size: 11.5px; vertical-alignment: center; }
+                Text { text: root.traffic-down; color: #334155; font-size: 11.5px; vertical-alignment: center; }
+
+                Rectangle { horizontal-stretch: 1; background: transparent; }
+
+                Text { text: "流量实时统计"; color: #9aa8ba; font-size: 11px; vertical-alignment: center; }
+            }
+
+            // ---------- table ----------
+            Rectangle {
+                vertical-stretch: 1;
+                background: #ffffff;
+                border-width: 1px;
+                border-color: #e2e8f0;
+                border-radius: 10px;
+                clip: true;
+
+                VerticalLayout {
+                    // header
+                    Rectangle {
+                        height: 34px;
+                        background: #f8fafc;
+
+                        Rectangle {
+                            y: parent.height - 1px;
+                            width: 100%;
+                            height: 1px;
+                            background: #e2e8f0;
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 10px;
+
+                            Rectangle {
+                                horizontal-stretch: 1.5;
+                                min-width: 150px;
+                                background: transparent;
+                                clip: true;
+
+                                Text { x: 0px; width: 100%; height: 100%; text: "规则"; color: #6b7a90; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
+                            }
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                min-width: 104px;
+                                background: transparent;
+                                clip: true;
+
+                                Text { x: 0px; width: 100%; height: 100%; text: "监听端点"; color: #6b7a90; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
+                            }
+                            Rectangle {
+                                horizontal-stretch: 1.1;
+                                min-width: 112px;
+                                background: transparent;
+                                clip: true;
+
+                                Text { x: 0px; width: 100%; height: 100%; text: "目标端点"; color: #6b7a90; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
+                            }
+                            Text { text: "状态"; width: 80px; color: #6b7a90; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
+                            Text { text: "连接"; width: 56px; color: #6b7a90; font-size: 11.5px; font-weight: 600; horizontal-alignment: right; vertical-alignment: center; }
+                            Text { text: "流量"; width: 104px; color: #6b7a90; font-size: 11.5px; font-weight: 600; horizontal-alignment: right; vertical-alignment: center; }
+                            Text { text: "操作"; width: 150px; color: #6b7a90; font-size: 11.5px; font-weight: 600; horizontal-alignment: right; vertical-alignment: center; }
+                        }
+                    }
+
+                    ScrollView {
+                        vertical-stretch: 1;
+                        content-y <=> root.table-scroll-y;
+                        scrolled => { root.menu-visible = false; }
+
+                        VerticalLayout {
+                            width: 100%;
+                            spacing: 0px;
+
+                            for row[index] in root.rules : Rectangle {
+                                height: 54px;
+                                background: row-touch.has-hover ? #f8fafc : #ffffff;
+
+                                animate background { duration: 100ms; }
+
+                                row-touch := TouchArea {
+                                    double-clicked => { root.edit-rule(row.id); }
                                 }
-                                Text { text: row.listen; width: 170px; color: #334155; vertical-alignment: center; overflow: elide; }
-                                Text { text: row.target; width: 180px; color: #334155; vertical-alignment: center; overflow: elide; }
-                                Text { text: row.status; width: 100px; color: row.status == "运行中" ? #15803d : #475569; vertical-alignment: center; }
-                                Text { text: row.connections; width: 60px; color: #334155; vertical-alignment: center; }
-                                Text { text: row.traffic; width: 130px; color: #334155; vertical-alignment: center; }
-                                HorizontalBox { horizontal-stretch: 1; spacing: 4px;
-                                    Button { text: row.status == "运行中" ? "停止" : "启动"; clicked => { root.toggle-rule(row.id); } }
-                                    Button { text: "编辑"; clicked => { root.edit-rule(row.id); } }
-                                    Button { text: "删除"; clicked => { root.delete-rule(row.id); } }
+
+                                Rectangle {
+                                    visible: row.active || row.status_kind == "error";
+                                    x: 0px;
+                                    y: 9px;
+                                    width: 3px;
+                                    height: 36px;
+                                    border-radius: 2px;
+                                    background: row.status_kind == "error" ? #ef4444
+                                        : row.status_kind == "running" ? #22c55e
+                                        : #f59e0b;
+                                }
+
+                                Rectangle {
+                                    y: parent.height - 1px;
+                                    width: 100%;
+                                    height: 1px;
+                                    background: #f1f5f9;
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    spacing: 10px;
+
+                                    Rectangle {
+                                        horizontal-stretch: 1.5;
+                                        min-width: 150px;
+                                        background: transparent;
+                                        clip: true;
+
+                                        Text {
+                                            x: 0px;
+                                            y: row.error == "" ? (parent.height - self.height) / 2 - 1px : 12px;
+                                            width: 100%;
+                                            text: row.name;
+                                            color: #0f172a;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            visible: row.error != "";
+                                            x: 0px;
+                                            y: 33px;
+                                            width: 100%;
+                                            text: row.error;
+                                            color: #dc2626;
+                                            font-size: 10.5px;
+                                            overflow: elide;
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        horizontal-stretch: 1;
+                                        min-width: 104px;
+                                        background: transparent;
+                                        clip: true;
+
+                                        Text {
+                                            x: 0px;
+                                            y: (parent.height - self.height) / 2;
+                                            width: 100%;
+                                            text: row.listen;
+                                            color: #3f4c60;
+                                            font-family: "Consolas";
+                                            font-size: 11.5px;
+                                            overflow: elide;
+                                        }
+                                    }
+                                    Rectangle {
+                                        horizontal-stretch: 1.1;
+                                        min-width: 112px;
+                                        background: transparent;
+                                        clip: true;
+
+                                        Text {
+                                            x: 0px;
+                                            y: (parent.height - self.height) / 2;
+                                            width: 100%;
+                                            text: row.target;
+                                            color: #3f4c60;
+                                            font-family: "Consolas";
+                                            font-size: 11.5px;
+                                            overflow: elide;
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        width: 80px;
+                                        background: transparent;
+
+                                        StatusBadge {
+                                            kind: row.status_kind;
+                                            label: row.status;
+                                            y: (parent.height - self.height) / 2;
+                                        }
+                                    }
+
+                                    Text {
+                                        text: row.connections;
+                                        width: 56px;
+                                        color: #3f4c60;
+                                        font-size: 12.5px;
+                                        font-weight: 600;
+                                        horizontal-alignment: right;
+                                        vertical-alignment: center;
+                                    }
+
+                                    Rectangle {
+                                        width: 104px;
+                                        background: transparent;
+
+                                        VerticalLayout {
+                                            y: (parent.height - self.height) / 2;
+                                            height: 30px;
+                                            spacing: 0px;
+
+                                            HorizontalLayout {
+                                                alignment: end;
+                                                spacing: 3px;
+
+                                                Text { text: "↑"; color: #0284c7; font-size: 11px; vertical-alignment: center; }
+                                                Text { text: row.up; color: #41506a; font-size: 11px; vertical-alignment: center; }
+                                            }
+                                            HorizontalLayout {
+                                                alignment: end;
+                                                spacing: 3px;
+
+                                                Text { text: "↓"; color: #7c3aed; font-size: 11px; vertical-alignment: center; }
+                                                Text { text: row.down; color: #41506a; font-size: 11px; vertical-alignment: center; }
+                                            }
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        width: 150px;
+                                        background: transparent;
+
+                                        HorizontalLayout {
+                                            y: (parent.height - 26px) / 2;
+                                            height: 26px;
+                                            width: 100%;
+                                            alignment: end;
+                                            spacing: 4px;
+
+                                            MiniButton {
+                                                label: row.active ? "停止" : "启动";
+                                                tone: row.active ? "plain" : "start";
+                                                enabled: row.status_kind != "stopping";
+                                                clicked => { root.toggle-rule(row.id); }
+                                            }
+
+                                            IconButton {
+                                                glyph: "more";
+                                                clicked => {
+                                                    if (root.menu-visible && root.menu-rule-id == row.id) {
+                                                        root.menu-visible = false;
+                                                    } else {
+                                                        root.menu-index = index;
+                                                        root.menu-rule-id = row.id;
+                                                        root.menu-visible = true;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if root.rules.length == 0 : Rectangle {
+                    y: 35px;
+                    width: 100%;
+                    height: parent.height - 35px;
+                    background: #ffffff;
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 6px;
+
+                        HorizontalLayout {
+                            alignment: center;
+
+                            Rectangle {
+                                width: 38px;
+                                height: 38px;
+                                border-radius: 10px;
+                                background: #f1f5f9;
+
+                                Rectangle {
+                                    x: 10px;
+                                    y: 11px;
+                                    width: 18px;
+                                    height: 13px;
+                                    border-width: 1.3px;
+                                    border-color: #94a3b8;
+                                    border-radius: 2px;
+                                    background: transparent;
+                                }
+                                Rectangle {
+                                    x: 10px;
+                                    y: 15px;
+                                    width: 18px;
+                                    height: 1.3px;
+                                    background: #94a3b8;
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: root.empty-title;
+                            color: #465468;
+                            font-size: 13px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: root.empty-desc;
+                            color: #94a3b8;
+                            font-size: 11.5px;
+                            horizontal-alignment: center;
+                        }
+
+                        HorizontalLayout {
+                            alignment: center;
+
+                            if root.total-rules == 0 : AppButton {
+                                label: "新增规则";
+                                icon: "plus";
+                                clicked => { root.new-rule(); }
+                            }
+                            if root.total-rules > 0 : AppButton {
+                                label: "清除筛选";
+                                clicked => { root.clear-filters(); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---------- logs ----------
+            Rectangle {
+                height: root.logs-expanded ? 178px : 91px;
+                background: #ffffff;
+                border-width: 1px;
+                border-color: #e2e8f0;
+                border-radius: 10px;
+                clip: true;
+
+                animate height { duration: 160ms; easing: ease-out; }
+
+                VerticalLayout {
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 4px;
+
+                    HorizontalLayout {
+                        height: 20px;
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+
+                        Text { text: "最近日志"; color: #6b7a90; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1; background: transparent; }
+                        LinkButton { label: "打开日志文件"; clicked => { root.open-log-file(); } }
+                        LinkButton {
+                            label: root.logs-expanded ? "收起" : "展开";
+                            clicked => { root.logs-expanded = !root.logs-expanded; }
+                        }
+                    }
+
+                    ScrollView {
+                        vertical-stretch: 1;
+                        vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+
+                        VerticalLayout {
+                            width: 100%;
+                            spacing: 0px;
+
+                            if root.logs.length == 0 : Text {
+                                text: "暂无日志";
+                                color: #94a3b8;
+                                font-size: 11px;
+                                font-family: "Consolas";
+                            }
+
+                            for log in root.logs : Rectangle {
+                                height: 17px;
+                                background: transparent;
+
+                                HorizontalLayout {
+                                    spacing: 6px;
+
+                                    Text {
+                                        text: log.time;
+                                        width: 56px;
+                                        color: #9aa8ba;
+                                        font-size: 11px;
+                                        font-family: "Consolas";
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: log.level;
+                                        width: 34px;
+                                        color: log.level == "ERROR" ? #dc2626 : log.level == "WARN" ? #b45309 : #2563eb;
+                                        font-size: 9.5px;
+                                        font-weight: 700;
+                                        font-family: "Consolas";
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: log.message;
+                                        horizontal-stretch: 1;
+                                        color: #4a586d;
+                                        font-size: 11px;
+                                        font-family: "Consolas";
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
+
+            // ---------- footer ----------
+            HorizontalLayout {
+                height: 24px;
+                spacing: 10px;
+                cross-axis-alignment: center;
+
+                Rectangle {
+                    visible: root.notice != "" && root.notice-warning;
+                    width: 6px;
+                    height: 6px;
+                    horizontal-stretch: 0;
+                    border-radius: 3px;
+                    background: #f59e0b;
+                }
+                Text {
+                    visible: root.notice != "";
+                    text: root.notice;
+                    width: min(self.preferred-width, 380px);
+                    color: root.notice-warning ? #b45309 : #64748b;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                LinkButton {
+                    visible: root.notice != "";
+                    label: "查看日志";
+                    clicked => { root.logs-expanded = true; }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: transparent;
+                }
+
+                Text {
+                    text: "配置文件：" + root.config-path;
+                    width: 310px;
+                    color: #8b99ab;
+                    font-size: 10.5px;
+                    font-family: "Consolas";
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                LinkButton { label: "打开目录"; clicked => { root.open-config(); } }
+            }
         }
 
-        HorizontalBox {
-            spacing: 8px;
-            Text { text: root.notice; color: #b45309; horizontal-stretch: 1; overflow: elide; }
-            Button { text: "打开配置目录"; clicked => { root.open-config(); } }
+        // ---------- row context menu ----------
+        if root.menu-visible : Rectangle {
+            x: 0px;
+            y: 0px;
+            width: 100%;
+            height: 100%;
+            background: transparent;
+
+            TouchArea {
+                clicked => { root.menu-visible = false; }
+            }
         }
-        Rectangle {
-            height: 96px;
+        if root.menu-visible : Rectangle {
+            x: root.width - 144px;
+            y: root.menu-y;
+            width: 116px;
+            height: 70px;
             background: #ffffff;
             border-width: 1px;
             border-color: #e2e8f0;
             border-radius: 8px;
-            VerticalBox {
-                padding: 8px;
-                spacing: 4px;
-                Text { text: "最近日志"; color: #64748b; font-size: 12px; }
-                ScrollView {
-                    vertical-stretch: 1;
-                    Text { text: root.recent-logs; color: #475569; font-size: 11px; }
+            drop-shadow-blur: 16px;
+            drop-shadow-color: #0f172a29;
+            drop-shadow-offset-y: 6px;
+
+            VerticalLayout {
+                padding: 4px;
+                spacing: 0px;
+
+                MenuEntry {
+                    label: "编辑规则";
+                    clicked => {
+                        root.menu-visible = false;
+                        root.edit-rule(root.menu-rule-id);
+                    }
+                }
+                MenuEntry {
+                    label: "删除规则";
+                    danger: true;
+                    clicked => {
+                        root.menu-visible = false;
+                        root.delete-rule(root.menu-rule-id);
+                    }
                 }
             }
         }
-        Text { text: "配置文件：" + root.config-path; color: #64748b; font-size: 12px; overflow: elide; }
-    }
 
-    Rectangle {
-        visible: root.dialog-visible;
-        background: #00000055;
-        x: 0px;
-        y: 0px;
-        width: parent.width;
-        height: parent.height;
-        TouchArea { clicked => { } }
-        RuleDialog {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            width: 720px;
-            height: 480px;
-            dialog-visible: root.dialog-visible;
-            listen-addresses <=> root.listen-addresses;
-            form-name <=> root.form-name;
-            form-listen-address <=> root.form-listen-address;
-            form-listen-port <=> root.form-listen-port;
-            form-target-host <=> root.form-target-host;
-            form-target-port <=> root.form-target-port;
-            form-enabled <=> root.form-enabled;
-            form-max-connections <=> root.form-max-connections;
-            form-connect-timeout <=> root.form-connect-timeout;
-            form-allowed-clients <=> root.form-allowed-clients;
-            save => { root.save-rule(); }
-            cancel => { root.cancel-rule(); }
+        // ---------- dialog ----------
+        Rectangle {
+            visible: root.dialog-visible;
+            x: 0px;
+            y: 0px;
+            width: 100%;
+            height: 100%;
+            background: #0f172a75;
+
+            TouchArea {
+                clicked => { root.cancel-rule(); }
+            }
+
+            RuleDialog {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 600px;
+                height: root.advanced-expanded ? 510px : 380px;
+
+                dialog-visible: root.dialog-visible;
+                dialog-title: root.dialog-title;
+                advanced-expanded <=> root.advanced-expanded;
+                listen-addresses <=> root.listen-addresses;
+                form-name <=> root.form-name;
+                form-listen-address <=> root.form-listen-address;
+                form-listen-port <=> root.form-listen-port;
+                form-target-host <=> root.form-target-host;
+                form-target-port <=> root.form-target-port;
+                form-enabled <=> root.form-enabled;
+                form-max-connections <=> root.form-max-connections;
+                form-connect-timeout <=> root.form-connect-timeout;
+                form-allowed-clients <=> root.form-allowed-clients;
+                form-error <=> root.form-error;
+
+                save => { root.save-rule(); }
+                cancel => { root.cancel-rule(); }
+            }
         }
     }
 }

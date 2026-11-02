@@ -9,7 +9,7 @@ build = "build.rs"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-slint = { version = "1.9", features = ["raw-window-handle-06"] }
+slint = { version = "1.18", features = ["raw-window-handle-06"] }
 thiserror = "2"
 if-addrs = "0.13"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
@@ -21,13 +21,14 @@ windows-sys = { version = "0.59", features = [
     "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",
     "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
 [build-dependencies]
-slint-build = "1.9"
+slint-build = "1.18"
 winresource = "0.1"
 [profile.release]
 opt-level = "z"

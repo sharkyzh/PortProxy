@@ -1,7 +1,10 @@
-import { Button, CheckBox, ComboBox, LineEdit, VerticalBox, HorizontalBox } from "std-widgets.slint";
+import { ComboBox } from "std-widgets.slint";
+import { AppButton, AppCheckBox, IconButton, TextField } from "components.slint";
 
 export component RuleDialog inherits Rectangle {
-    in-out property <bool> dialog-visible: false;
+    in property <bool> dialog-visible;
+    in property <string> dialog-title;
+    in-out property <bool> advanced-expanded;
     in-out property <[string]> listen-addresses;
     in-out property <string> form-name;
     in-out property <string> form-listen-address;
@@ -12,69 +15,335 @@ export component RuleDialog inherits Rectangle {
     in-out property <string> form-max-connections;
     in-out property <string> form-connect-timeout;
     in-out property <string> form-allowed-clients;
+    in-out property <string> form-error;
     callback save;
     callback cancel;
 
     visible: root.dialog-visible;
     background: #ffffff;
-    border-width: 1px;
-    border-color: #cbd5e1;
     border-radius: 12px;
-    drop-shadow-blur: 18px;
-    drop-shadow-color: #55000000;
-    horizontal-stretch: 0;
-    vertical-stretch: 0;
+    drop-shadow-blur: 26px;
+    drop-shadow-color: #0f172a61;
+    drop-shadow-offset-y: 8px;
+    clip: true;
 
-    VerticalBox {
-        padding: 22px;
-        spacing: 10px;
-        Text {
-            text: "转发规则";
-            font-size: 20px;
-            color: #0f172a;
-        }
-        Text { text: "监听端口收到的 TCP 流量将转发到目标地址。"; color: #64748b; }
+    animate height { duration: 160ms; easing: ease-out; }
 
-        HorizontalBox {
-            spacing: 8px;
-            Text { text: "名称"; width: 120px; vertical-alignment: center; }
-            LineEdit { text <=> root.form-name; placeholder-text: "例如：开发数据库"; }
+    changed dialog-visible => {
+        if (root.dialog-visible) {
+            name-field.grab-focus();
         }
-        HorizontalBox {
-            spacing: 8px;
-            Text { text: "监听地址"; width: 120px; vertical-alignment: center; }
-            ComboBox {
-                model: root.listen-addresses;
-                current-value <=> root.form-listen-address;
+    }
+
+    // Swallow clicks so they do not reach the dimmed backdrop.
+    TouchArea { }
+
+    VerticalLayout {
+        // ---------- header ----------
+        Rectangle {
+            height: 64px;
+            background: transparent;
+
+            Text {
+                x: 20px;
+                y: 18px;
+                text: root.dialog-title;
+                color: #0f172a;
+                font-size: 16px;
+                font-weight: 600;
             }
-            Text { text: "端口"; width: 45px; vertical-alignment: center; }
-            LineEdit { text <=> root.form-listen-port; input-type: number; }
+            Text {
+                x: 20px;
+                y: 42px;
+                width: parent.width - 72px;
+                text: root.form-error != "" ? root.form-error : "监听端口收到的 TCP 流量将转发到目标地址。";
+                color: root.form-error != "" ? #dc2626 : #64748b;
+                font-size: 11.5px;
+                overflow: elide;
+            }
+            IconButton {
+                x: parent.width - 40px;
+                y: 12px;
+                glyph: "×";
+                size: 28px;
+                glyph-size: 18px;
+                clicked => { root.cancel(); }
+            }
         }
-        HorizontalBox {
-            spacing: 8px;
-            Text { text: "目标主机"; width: 120px; vertical-alignment: center; }
-            LineEdit { text <=> root.form-target-host; placeholder-text: "192.168.1.20"; }
-            Text { text: "端口"; width: 45px; vertical-alignment: center; }
-            LineEdit { text <=> root.form-target-port; input-type: number; }
+
+        // ---------- body ----------
+        VerticalLayout {
+            vertical-stretch: 1;
+            padding-left: 20px;
+            padding-right: 20px;
+            padding-top: 12px;
+            padding-bottom: 16px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                height: 32px;
+                spacing: 12px;
+
+                Text {
+                    width: 84px;
+                    text: "名称";
+                    color: #52627a;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                name-field := TextField {
+                    horizontal-stretch: 1;
+                    text <=> root.form-name;
+                    placeholder: "例如：开发数据库";
+                    accepted => { root.save(); }
+                }
+            }
+
+            HorizontalLayout {
+                height: 32px;
+                spacing: 12px;
+
+                Text {
+                    width: 84px;
+                    text: "监听";
+                    color: #52627a;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                ComboBox {
+                    horizontal-stretch: 1;
+                    height: 32px;
+                    model: root.listen-addresses;
+                    current-value <=> root.form-listen-address;
+                }
+                TextField {
+                    width: 92px;
+                    horizontal-stretch: 0;
+                    text <=> root.form-listen-port;
+                    placeholder: "端口";
+                    input-type: number;
+                    accepted => { root.save(); }
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: #f1f5f9;
+            }
+
+            HorizontalLayout {
+                height: 32px;
+                spacing: 12px;
+
+                Text {
+                    width: 84px;
+                    text: "目标";
+                    color: #52627a;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                TextField {
+                    horizontal-stretch: 1;
+                    text <=> root.form-target-host;
+                    placeholder: "192.168.1.20 或 hostname";
+                    accepted => { root.save(); }
+                }
+                TextField {
+                    width: 92px;
+                    horizontal-stretch: 0;
+                    text <=> root.form-target-port;
+                    placeholder: "端口";
+                    input-type: number;
+                    accepted => { root.save(); }
+                }
+            }
+
+            HorizontalLayout {
+                height: 18px;
+                alignment: start;
+                cross-axis-alignment: center;
+
+                AppCheckBox {
+                    checked <=> root.form-enabled;
+                    label: "程序启动时自动启动此规则";
+                }
+            }
+
+            Rectangle {
+                height: root.advanced-expanded ? 166px : 36px;
+                background: #f8fafc;
+                border-width: 1px;
+                border-color: #e2e8f0;
+                border-radius: 9px;
+                clip: true;
+
+                animate height { duration: 160ms; easing: ease-out; }
+
+                VerticalLayout {
+                    Rectangle {
+                        height: 36px;
+                        background: transparent;
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 7px;
+
+                            Rectangle {
+                                width: 7px;
+                                background: transparent;
+
+                                Path {
+                                    x: 0px;
+                                    y: (parent.height - self.height) / 2;
+                                    width: 7px;
+                                    height: 7px;
+                                    commands: root.advanced-expanded ? "M 0 1.5 L 7 1.5 L 3.5 6 Z" : "M 1.5 0 L 6 3.5 L 1.5 7 Z";
+                                    fill: #94a3b8;
+                                }
+                            }
+                            Text {
+                                text: "高级设置";
+                                color: #52627a;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                            Rectangle { horizontal-stretch: 1; background: transparent; }
+                            Text {
+                                text: "超时 · 连接数 · 白名单";
+                                color: #9aa8ba;
+                                font-size: 10.5px;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        TouchArea {
+                            clicked => { root.advanced-expanded = !root.advanced-expanded; }
+                        }
+                    }
+
+                    if root.advanced-expanded : Rectangle {
+                        height: 130px;
+                        background: transparent;
+
+                        VerticalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            padding-top: 2px;
+                            padding-bottom: 12px;
+                            spacing: 10px;
+
+                            HorizontalLayout {
+                                height: 32px;
+                                spacing: 10px;
+
+                                Text {
+                                    width: 84px;
+                                    text: "最大连接数";
+                                    color: #52627a;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
+                                TextField {
+                                    horizontal-stretch: 1;
+                                    text <=> root.form-max-connections;
+                                    input-type: number;
+                                    accepted => { root.save(); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                height: 32px;
+                                spacing: 10px;
+
+                                Text {
+                                    width: 84px;
+                                    text: "连接超时";
+                                    color: #52627a;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
+                                TextField {
+                                    horizontal-stretch: 1;
+                                    text <=> root.form-connect-timeout;
+                                    input-type: number;
+                                    accepted => { root.save(); }
+                                }
+                                Rectangle {
+                                    width: 58px;
+                                    horizontal-stretch: 0;
+                                    background: #f8fafc;
+                                    border-width: 1px;
+                                    border-color: #e2e8f0;
+                                    border-radius: 7px;
+
+                                    Text {
+                                        width: 100%;
+                                        height: 100%;
+                                        text: "ms";
+                                        color: #94a3b8;
+                                        font-size: 12px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                height: 32px;
+                                spacing: 10px;
+
+                                Text {
+                                    width: 84px;
+                                    text: "客户端白名单";
+                                    color: #52627a;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
+                                TextField {
+                                    horizontal-stretch: 1;
+                                    text <=> root.form-allowed-clients;
+                                    placeholder: "多个 IP 用逗号分隔，留空表示不限制";
+                                    accepted => { root.save(); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
-        HorizontalBox {
-            spacing: 8px;
-            Text { text: "最大连接数"; width: 120px; vertical-alignment: center; }
-            LineEdit { text <=> root.form-max-connections; input-type: number; }
-            Text { text: "连接超时(ms)"; width: 105px; vertical-alignment: center; }
-            LineEdit { text <=> root.form-connect-timeout; input-type: number; }
-        }
-        HorizontalBox {
-            spacing: 8px;
-            Text { text: "客户端白名单"; width: 120px; vertical-alignment: center; }
-            LineEdit { text <=> root.form-allowed-clients; placeholder-text: "多个 IP 用逗号分隔，留空表示不限制"; }
-        }
-        CheckBox { text: "程序启动时自动启动此规则"; checked <=> root.form-enabled; }
-        HorizontalBox {
-            alignment: end;
-            spacing: 10px;
-            Button { text: "取消"; clicked => { root.cancel(); } }
-            Button { text: "保存"; primary: true; clicked => { root.save(); } }
+
+        // ---------- footer ----------
+        Rectangle {
+            height: 59px;
+            background: #ffffff;
+
+            Rectangle {
+                width: 100%;
+                height: 1px;
+                background: #f1f5f9;
+            }
+
+            HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 20px;
+                padding-top: 12px;
+                padding-bottom: 16px;
+                spacing: 8px;
+                alignment: end;
+                cross-axis-alignment: center;
+
+                AppButton {
+                    label: "取消";
+                    clicked => { root.cancel(); }
+                }
+                AppButton {
+                    label: "保存规则";
+                    primary: true;
+                    clicked => { root.save(); }
+                }
+            }
         }
     }
 }
