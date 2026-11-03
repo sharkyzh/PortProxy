@@ -13,7 +13,7 @@
 
 ## 使用说明
 
-创建规则时选择监听地址/端口并填写目标主机/端口。监听地址列表包含 `0.0.0.0`（所有 IPv4 网卡）和当前检测到的本机网卡地址；编辑已有规则时，即使地址暂时不在本机网卡列表中也会保留。请确认 Windows 防火墙规则和局域网访问范围符合预期。客户端白名单为空表示不限制来源。
+创建规则时选择监听地址/端口，手动填写服务地址（主机名或 IP）和端口。监听地址列表包含 `0.0.0.0`（所有 IPv4 网卡）和当前检测到的本机网卡地址；编辑已有规则时，即使地址暂时不在本机网卡列表中也会保留。请确认 Windows 防火墙规则和局域网访问范围符合预期。客户端白名单为空表示不限制来源。
 
 首次监听局域网端口时，Windows 防火墙可能弹出入站访问提示。本程序不会静默修改防火墙。
 
@@ -40,6 +40,20 @@ cargo build --release --target x86_64-pc-windows-msvc
 
 发布目标为 `x86_64-pc-windows-msvc`。第一版不包含 UDP、反向隧道、TLS/认证、透明代理、UPnP 或 Windows Service。
 
+## 开发启动
+
+根目录的 `dev.cmd` / `dev.ps1` 提供交互式开发启动入口：
+
+```text
+dev.cmd                          双击或运行，进入交互式启动向导
+dev.cmd -Mode watch              热重载：保存文件后自动重编译并重启（默认）
+dev.cmd -Mode check -Clear       只做编译检查，每次运行前清屏
+dev.cmd -Mode test               监听测试，保存文件后自动重跑测试
+dev.cmd -Mode once               单次运行，退出后不自动重启
+```
+
+启动前会结束残留的 `tcp-forwarder` 进程，避免占用 exe 导致链接失败；按 `Ctrl+C` 结束监听，脚本会顺带清理本次拉起的程序进程。默认不传 `--target`，与 `cargo run` 共用 `target\debug` 增量缓存。监听模式依赖 `cargo-watch`（`cargo install cargo-watch`）。
+
 ## 打包
 
 团队统一使用根目录的打包脚本：
@@ -58,3 +72,5 @@ package.cmd -Environment test -SkipTests 非交互式测试环境打包，跳过
 ```
 
 脚本会依次完成环境检查、测试、构建、产物整理和 ZIP 压缩，输出到 `dist\<环境>\`，并在失败时给出错误说明与处理建议。直接运行 `.\package.ps1` 不会关闭当前终端，结果写入 `$LASTEXITCODE`。
+
+`dist\<环境>\` 下的内容分两层：`tcp-forwarder-windows-x64\` 是纯发布目录（其内容即 ZIP 内容），而 `build-info.json`、`*.sha256` 与打包/编译日志放在上一层，不会打进发布包。

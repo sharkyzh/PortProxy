@@ -149,7 +149,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     }));
 
     set_listen_address_options(&window, None);
-    set_target_host_options(&window, None);
     window.set_config_path(config_path.into());
     window.set_close_to_tray(config.close_to_tray);
     window.set_notice_warning(notice_is_warning(&notice));
@@ -428,7 +427,6 @@ fn begin_new_rule(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
         state.notice.clear();
     }
     set_listen_address_options(window, None);
-    set_target_host_options(window, None);
     window.set_advanced_expanded(false);
     window.set_form_error("".into());
     window.set_dialog_title("新增规则".into());
@@ -462,7 +460,6 @@ fn begin_edit_rule(window: &MainWindow, state: &Arc<Mutex<AppState>>, id: String
         state.notice.clear();
     }
     set_listen_address_options(window, Some(&rule.listen_address));
-    set_target_host_options(window, Some(&rule.target_host));
     window.set_advanced_expanded(false);
     window.set_form_error("".into());
     window.set_dialog_title("编辑规则".into());
@@ -670,23 +667,68 @@ fn toggle_rule(window: &MainWindow, state: &Arc<Mutex<AppState>>, id: String) {
     }
 }
 
+enum BulkOutcome {
+    NothingToDo(String),
+    Failed(String),
+    Done,
+}
+
 fn start_all(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
-    let result = state
-        .lock()
-        .ok()
-        .and_then(|state| state.manager.start_all(state.config.rules.clone()).ok());
-    if result.is_none() {
-        set_notice(window, state, "无法启动全部规则".to_owned());
+    let outcome = match state.lock() {
+        Ok(state) => {
+            if state.config.rules.is_empty() {
+                BulkOutcome::NothingToDo("还没有规则，请先点击「新增规则」创建".to_owned())
+            } else if state.config.rules.iter().all(|rule| {
+                state
+                    .stats
+                    .get(&rule.id)
+                    .map(|stats| is_active_status(&stats.status))
+                    .unwrap_or(false)
+            }) {
+                BulkOutcome::NothingToDo("全部规则已在运行".to_owned())
+            } else {
+                match state.manager.start_all(state.config.rules.clone()) {
+                    Ok(()) => BulkOutcome::Done,
+                    Err(error) => BulkOutcome::Failed(format!("无法启动全部规则：{error}")),
+                }
+            }
+        }
+        Err(_) => BulkOutcome::Failed("程序状态暂时不可用".to_owned()),
+    };
+
+    match outcome {
+        BulkOutcome::NothingToDo(message) => set_hint(window, state, message),
+        BulkOutcome::Failed(message) => set_notice(window, state, message),
+        BulkOutcome::Done => {}
     }
 }
 
 fn stop_all(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
-    let result = state
-        .lock()
-        .ok()
-        .and_then(|state| state.manager.stop_all().ok());
-    if result.is_none() {
-        set_notice(window, state, "无法停止全部规则".to_owned());
+    let outcome = match state.lock() {
+        Ok(state) => {
+            let any_running = state.config.rules.iter().any(|rule| {
+                state
+                    .stats
+                    .get(&rule.id)
+                    .map(|stats| is_active_status(&stats.status))
+                    .unwrap_or(false)
+            });
+            if !any_running {
+                BulkOutcome::NothingToDo("当前没有运行中的规则".to_owned())
+            } else {
+                match state.manager.stop_all() {
+                    Ok(()) => BulkOutcome::Done,
+                    Err(error) => BulkOutcome::Failed(format!("无法停止全部规则：{error}")),
+                }
+            }
+        }
+        Err(_) => BulkOutcome::Failed("程序状态暂时不可用".to_owned()),
+    };
+
+    match outcome {
+        BulkOutcome::NothingToDo(message) => set_hint(window, state, message),
+        BulkOutcome::Failed(message) => set_notice(window, state, message),
+        BulkOutcome::Done => {}
     }
 }
 
@@ -1115,6 +1157,17 @@ fn set_notice(window: &MainWindow, state: &Arc<Mutex<AppState>>, message: String
     window.set_notice(visible.into());
 }
 
+fn set_hint(window: &MainWindow, state: &Arc<Mutex<AppState>>, message: impl Into<String>) {
+    let message = message.into();
+    let warning = notice_is_warning(&message);
+    if let Ok(mut state) = state.lock() {
+        state.notice = message.clone();
+        state.notice_warning = warning;
+    }
+    window.set_notice_warning(warning);
+    window.set_notice(message.into());
+}
+
 fn set_form_error(window: &MainWindow, state: &Arc<Mutex<AppState>>, message: String) {
     window.set_form_error(message.clone().into());
     set_notice(window, state, message);
@@ -1155,28 +1208,6 @@ fn actual_listen_address(value: &str) -> String {
     } else {
         value.to_owned()
     }
-}
-
-fn set_target_host_options(window: &MainWindow, preferred: Option<&str>) {
-    let mut addresses = get_if_addrs()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|interface| interface.ip().to_string())
-        .filter(|address| address != "0.0.0.0" && address != "::")
-        .collect::<Vec<_>>();
-    addresses.push("127.0.0.1".to_owned());
-    if let Some(preferred) = preferred.filter(|address| !address.trim().is_empty()) {
-        addresses.push(preferred.to_owned());
-    }
-    addresses.sort_unstable();
-    addresses.dedup();
-
-    let mut options = Vec::with_capacity(addresses.len());
-    if let Some(index) = addresses.iter().position(|address| address == "127.0.0.1") {
-        options.push(SharedString::from(addresses.remove(index)));
-    }
-    options.extend(addresses.into_iter().map(SharedString::from));
-    window.set_target_hosts(ModelRc::new(VecModel::from(options)));
 }
 
 fn parse_u16(value: &str, field: &str) -> Result<u16, String> {

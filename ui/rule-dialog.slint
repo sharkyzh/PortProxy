@@ -6,7 +6,6 @@ export component RuleDialog inherits Rectangle {
     in property <string> dialog-title;
     in-out property <bool> advanced-expanded;
     in-out property <[string]> listen-addresses;
-    in-out property <[string]> target-hosts;
     in-out property <string> form-name;
     in-out property <string> form-listen-address;
     in-out property <string> form-listen-port;
@@ -144,11 +143,12 @@ export component RuleDialog inherits Rectangle {
                     font-size: 12px;
                     vertical-alignment: center;
                 }
-                ComboBox {
+                TextField {
                     horizontal-stretch: 1;
                     height: 32px;
-                    model: root.target-hosts;
-                    current-value <=> root.form-target-host;
+                    text <=> root.form-target-host;
+                    placeholder: "主机名或 IP 地址";
+                    accepted => { root.save(); }
                 }
                 TextField {
                     width: 92px;

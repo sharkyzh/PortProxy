@@ -144,13 +144,36 @@ export component IconButton inherits Rectangle {
 
     animate background, border-color { duration: 100ms; }
 
-    if root.glyph == "more" : HorizontalLayout {
-        cross-axis-alignment: center;
-        spacing: 3px;
+    if root.glyph == "more" : Rectangle {
+        width: 13.5px;
+        height: 2.5px;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
 
-        Rectangle { width: 2.5px; height: 2.5px; border-radius: 1.25px; background: touch.has-hover ? #334155 : #64748b; }
-        Rectangle { width: 2.5px; height: 2.5px; border-radius: 1.25px; background: touch.has-hover ? #334155 : #64748b; }
-        Rectangle { width: 2.5px; height: 2.5px; border-radius: 1.25px; background: touch.has-hover ? #334155 : #64748b; }
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: 2.5px;
+            height: 2.5px;
+            border-radius: 1.25px;
+            background: touch.has-hover ? #334155 : #64748b;
+        }
+        Rectangle {
+            x: 5.5px;
+            y: 0px;
+            width: 2.5px;
+            height: 2.5px;
+            border-radius: 1.25px;
+            background: touch.has-hover ? #334155 : #64748b;
+        }
+        Rectangle {
+            x: 11px;
+            y: 0px;
+            width: 2.5px;
+            height: 2.5px;
+            border-radius: 1.25px;
+            background: touch.has-hover ? #334155 : #64748b;
+        }
     }
     if root.glyph != "more" : Text {
         width: 100%;

@@ -54,7 +54,6 @@ export component MainWindow inherits Window {
     in-out property <string> dialog-title;
     in-out property <bool> dialog-visible;
     in-out property <[string]> listen-addresses;
-    in-out property <[string]> target-hosts;
     property <bool> delete-confirm-visible: false;
     property <string> delete-confirm-rule-id: "";
     in-out property <string> form-name;
@@ -246,12 +245,14 @@ export component MainWindow inherits Window {
                 AppButton {
                     label: "启动全部";
                     icon: "play";
+                    enabled: root.total-rules > root.running-rules;
                     clicked => { root.start-all(); }
                 }
                 AppButton {
                     label: "停止全部";
                     icon: "stop";
                     danger: true;
+                    enabled: root.running-rules > 0;
                     clicked => { root.stop-all(); }
                 }
             }
@@ -840,7 +841,6 @@ export component MainWindow inherits Window {
                 dialog-title: root.dialog-title;
                 advanced-expanded <=> root.advanced-expanded;
                 listen-addresses <=> root.listen-addresses;
-                target-hosts <=> root.target-hosts;
                 form-name <=> root.form-name;
                 form-listen-address <=> root.form-listen-address;
                 form-listen-port <=> root.form-listen-port;

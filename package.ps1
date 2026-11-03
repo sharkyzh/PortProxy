@@ -1102,6 +1102,7 @@ function New-StagePackage {
         $Config,
         [string]$BuildDirectory,
         [string]$StageDirectory,
+        [string]$EnvironmentDirectory,
         [string]$PackageVersion,
         [string]$PackageFileName
     )
@@ -1197,12 +1198,14 @@ function New-StagePackage {
         packageFile  = if ($PackageFileName) { $PackageFileName } else { $null }
     }
     $buildInfoJson = $buildInfo | ConvertTo-Json -Depth 5
+    # 构建清单放在环境输出目录（发布目录的上一层），不打进发布目录与 ZIP 包。
+    $buildInfoPath = [IO.Path]::Combine($EnvironmentDirectory, 'build-info.json')
     [IO.File]::WriteAllText(
-        [IO.Path]::Combine($StageDirectory, 'build-info.json'),
+        $buildInfoPath,
         $buildInfoJson + [Environment]::NewLine,
         $script:Utf8NoBom
     )
-    Write-Ok '已写入构建清单 build-info.json'
+    Write-Ok ("已写入构建清单：{0}" -f $buildInfoPath)
 }
 
 function New-ZipArchive {
@@ -1277,6 +1280,10 @@ function Show-Result {
     }
 
     Write-Host ("    构建日志    : {0}" -f $LogPath)
+    $buildInfoPath = [IO.Path]::Combine($EnvironmentDirectory, 'build-info.json')
+    if (Test-Path -LiteralPath $buildInfoPath) {
+        Write-Host ("    构建清单    : {0}" -f $buildInfoPath)
+    }
     if (-not [string]::IsNullOrWhiteSpace($CargoLogPath) -and (Test-Path -LiteralPath $CargoLogPath)) {
         Write-Host ("    编译输出    : {0}" -f $CargoLogPath)
     }
@@ -1466,6 +1473,7 @@ function Invoke-PackageBuild {
         -Config $Config `
         -BuildDirectory $buildDirectory `
         -StageDirectory $stageDirectory `
+        -EnvironmentDirectory $environmentDirectory `
         -PackageVersion $packageVersion `
         -PackageFileName $(if ($Config.Zip) { $zipBaseName + '.zip' } else { $null })
 
