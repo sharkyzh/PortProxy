@@ -97,23 +97,23 @@ impl ForwardRule {
         }
         if self.listen_port == 0 {
             return Err(ConfigError::Validation(
-                "监听端口必须在 1-65535 范围内".to_owned(),
+                "入口端口必须在 1-65535 范围内".to_owned(),
             ));
         }
         if self.target_port == 0 {
             return Err(ConfigError::Validation(
-                "目标端口必须在 1-65535 范围内".to_owned(),
+                "服务端口必须在 1-65535 范围内".to_owned(),
             ));
         }
         self.listen_socket_addr()?;
         if self.target_host.trim().is_empty() {
-            return Err(ConfigError::Validation("目标主机不能为空".to_owned()));
+            return Err(ConfigError::Validation("服务地址不能为空".to_owned()));
         }
         if self.target_host.contains('/')
             || self.target_host.contains(':') && self.target_host.parse::<IpAddr>().is_err()
         {
             return Err(ConfigError::Validation(
-                "目标主机应填写主机名或 IP 地址，不要包含端口或路径".to_owned(),
+                "服务地址应填写主机名或 IP 地址，不要包含端口或路径".to_owned(),
             ));
         }
         if self.max_connections == 0 || self.max_connections > 100_000 {
@@ -145,6 +145,8 @@ pub struct AppConfig {
     pub version: u32,
     #[serde(default)]
     pub rules: Vec<ForwardRule>,
+    #[serde(default)]
+    pub close_to_tray: bool,
 }
 
 fn default_config_version() -> u32 {
@@ -156,6 +158,7 @@ impl Default for AppConfig {
         Self {
             version: CONFIG_VERSION,
             rules: Vec::new(),
+            close_to_tray: false,
         }
     }
 }
@@ -190,7 +193,7 @@ pub fn validate_rules(rules: &[ForwardRule]) -> Result<(), ConfigError> {
             let right_addr = right.listen_socket_addr()?;
             if listener_addresses_conflict(left_addr, right_addr) {
                 return Err(ConfigError::Validation(format!(
-                    "监听端口冲突: {}:{} 与 {}:{}",
+                    "入口端口冲突: {}:{} 与 {}:{}",
                     left.listen_address, left.listen_port, right.listen_address, right.listen_port
                 )));
             }

@@ -73,6 +73,38 @@ fn config_round_trip_uses_json_file_and_version() {
 }
 
 #[test]
+fn old_config_without_close_to_tray_defaults_to_false() {
+    let directory = temporary_directory("old-config");
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("config.json");
+    std::fs::write(&path, br#"{"version":1,"rules":[]}"#).unwrap();
+
+    let config = ConfigStore::new(path).load().unwrap();
+
+    assert!(!config.close_to_tray);
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn close_to_tray_round_trip_preserves_true_and_false() {
+    let directory = temporary_directory("close-to-tray");
+    std::fs::create_dir_all(&directory).unwrap();
+    let store = ConfigStore::new(directory.join("config.json"));
+    let true_config = AppConfig {
+        close_to_tray: true,
+        ..AppConfig::default()
+    };
+    store.save(&true_config).unwrap();
+    assert!(store.load().unwrap().close_to_tray);
+
+    let false_config = AppConfig::default();
+    store.save(&false_config).unwrap();
+    assert!(!store.load().unwrap().close_to_tray);
+
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
 fn invalid_rules_and_duplicate_ids_are_rejected_before_save() {
     let rules = vec![
         rule("one", "0.0.0.0", 18080),

@@ -35,6 +35,7 @@ export component MainWindow inherits Window {
     in-out property <string> notice;
     in-out property <bool> notice-warning;
     in-out property <string> config-path;
+    in-out property <bool> close-to-tray: false;
     in-out property <string> search-query;
     in-out property <string> filter-mode: "all";
     in-out property <int> total-rules;
@@ -53,6 +54,9 @@ export component MainWindow inherits Window {
     in-out property <string> dialog-title;
     in-out property <bool> dialog-visible;
     in-out property <[string]> listen-addresses;
+    in-out property <[string]> target-hosts;
+    property <bool> delete-confirm-visible: false;
+    property <string> delete-confirm-rule-id: "";
     in-out property <string> form-name;
     in-out property <string> form-listen-address;
     in-out property <string> form-listen-port;
@@ -76,6 +80,7 @@ export component MainWindow inherits Window {
     callback cancel-rule;
     callback filters-changed;
     callback clear-filters;
+    callback save-close-to-tray;
 
     property <length> menu-anchor-bottom: 157px + (root.menu-index * 54px) + root.table-scroll-y;
     property <length> menu-y: root.menu-anchor-bottom + 70px > root.height - 8px
@@ -85,6 +90,11 @@ export component MainWindow inherits Window {
     FocusScope {
         key-pressed(event) => {
             if (event.text == Key.Escape) {
+                if (root.delete-confirm-visible) {
+                    root.delete-confirm-visible = false;
+                    root.delete-confirm-rule-id = "";
+                    return accept;
+                }
                 if (root.dialog-visible) {
                     root.cancel-rule();
                     return accept;
@@ -693,6 +703,26 @@ export component MainWindow inherits Window {
                 }
             }
 
+            // ---------- settings ----------
+            HorizontalLayout {
+                height: 22px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+
+                AppCheckBox {
+                    checked <=> root.close-to-tray;
+                    label: "关闭窗口后继续后台运行";
+                    toggled => { root.save-close-to-tray(); }
+                }
+                Text {
+                    text: "重启后生效";
+                    color: #94a3b8;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; background: transparent; }
+            }
+
             // ---------- footer ----------
             HorizontalLayout {
                 height: 24px;
@@ -780,7 +810,8 @@ export component MainWindow inherits Window {
                     danger: true;
                     clicked => {
                         root.menu-visible = false;
-                        root.delete-rule(root.menu-rule-id);
+                        root.delete-confirm-rule-id = root.menu-rule-id;
+                        root.delete-confirm-visible = true;
                     }
                 }
             }
@@ -809,6 +840,7 @@ export component MainWindow inherits Window {
                 dialog-title: root.dialog-title;
                 advanced-expanded <=> root.advanced-expanded;
                 listen-addresses <=> root.listen-addresses;
+                target-hosts <=> root.target-hosts;
                 form-name <=> root.form-name;
                 form-listen-address <=> root.form-listen-address;
                 form-listen-port <=> root.form-listen-port;
@@ -822,6 +854,90 @@ export component MainWindow inherits Window {
 
                 save => { root.save-rule(); }
                 cancel => { root.cancel-rule(); }
+            }
+        }
+
+        // ---------- delete confirmation ----------
+        if root.delete-confirm-visible : Rectangle {
+            x: 0px;
+            y: 0px;
+            width: 100%;
+            height: 100%;
+            background: #0f172a75;
+
+            TouchArea {
+                clicked => {
+                    root.delete-confirm-visible = false;
+                    root.delete-confirm-rule-id = "";
+                }
+            }
+
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 380px;
+                height: 174px;
+                background: #ffffff;
+                border-radius: 12px;
+                drop-shadow-blur: 26px;
+                drop-shadow-color: #0f172a61;
+                drop-shadow-offset-y: 8px;
+                clip: true;
+
+                // Swallow clicks so they do not reach the dimmed backdrop.
+                TouchArea { }
+
+                VerticalLayout {
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    padding-top: 18px;
+                    padding-bottom: 16px;
+                    spacing: 6px;
+
+                    Text {
+                        text: "删除规则";
+                        color: #0f172a;
+                        font-size: 16px;
+                        font-weight: 600;
+                    }
+                    Text {
+                        text: "确认删除这条转发规则吗？";
+                        color: #334155;
+                        font-size: 13px;
+                    }
+                    Text {
+                        text: "删除后将停止转发并移除配置，无法撤销。";
+                        color: #64748b;
+                        font-size: 11.5px;
+                    }
+                    Rectangle {
+                        vertical-stretch: 1;
+                        background: transparent;
+                    }
+
+                    HorizontalLayout {
+                        height: 30px;
+                        spacing: 8px;
+                        alignment: end;
+
+                        AppButton {
+                            label: "取消";
+                            clicked => {
+                                root.delete-confirm-visible = false;
+                                root.delete-confirm-rule-id = "";
+                            }
+                        }
+                        AppButton {
+                            label: "删除";
+                            danger: true;
+                            clicked => {
+                                root.delete-rule(root.delete-confirm-rule-id);
+                                root.delete-confirm-visible = false;
+                                root.delete-confirm-rule-id = "";
+                            }
+                        }
+                    }
+                }
             }
         }
     }

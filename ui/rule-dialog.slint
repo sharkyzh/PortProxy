@@ -6,6 +6,7 @@ export component RuleDialog inherits Rectangle {
     in property <string> dialog-title;
     in-out property <bool> advanced-expanded;
     in-out property <[string]> listen-addresses;
+    in-out property <[string]> target-hosts;
     in-out property <string> form-name;
     in-out property <string> form-listen-address;
     in-out property <string> form-listen-port;
@@ -56,8 +57,9 @@ export component RuleDialog inherits Rectangle {
                 x: 20px;
                 y: 42px;
                 width: parent.width - 72px;
-                text: root.form-error != "" ? root.form-error : "监听端口收到的 TCP 流量将转发到目标地址。";
-                color: root.form-error != "" ? #dc2626 : #64748b;
+                text: root.form-error;
+                visible: root.form-error != "";
+                color: #dc2626;
                 font-size: 11.5px;
                 overflow: elide;
             }
@@ -105,7 +107,7 @@ export component RuleDialog inherits Rectangle {
 
                 Text {
                     width: 84px;
-                    text: "监听";
+                    text: "监听范围";
                     color: #52627a;
                     font-size: 12px;
                     vertical-alignment: center;
@@ -137,16 +139,16 @@ export component RuleDialog inherits Rectangle {
 
                 Text {
                     width: 84px;
-                    text: "目标";
+                    text: "服务地址";
                     color: #52627a;
                     font-size: 12px;
                     vertical-alignment: center;
                 }
-                TextField {
+                ComboBox {
                     horizontal-stretch: 1;
-                    text <=> root.form-target-host;
-                    placeholder: "192.168.1.20 或 hostname";
-                    accepted => { root.save(); }
+                    height: 32px;
+                    model: root.target-hosts;
+                    current-value <=> root.form-target-host;
                 }
                 TextField {
                     width: 92px;
