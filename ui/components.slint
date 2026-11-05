@@ -450,3 +450,50 @@ export component MenuEntry inherits Rectangle {
         clicked => { root.clicked(); }
     }
 }
+
+export component TableCheckBox inherits Rectangle {
+    in property <bool> checked: false;
+    in property <bool> indeterminate: false;
+    callback toggled;
+
+    width: 22px;
+    height: 22px;
+    background: transparent;
+
+    Rectangle {
+        x: 4px;
+        y: 4px;
+        width: 14px;
+        height: 14px;
+        border-width: 1px;
+        border-color: root.checked || root.indeterminate ? #2563eb : #cbd5e1;
+        border-radius: 3px;
+        background: root.checked || root.indeterminate ? #2563eb : #ffffff;
+
+        Path {
+            visible: root.checked;
+            x: 2.5px;
+            y: 3px;
+            width: 9px;
+            height: 8px;
+            commands: "M 1 4 L 3.5 6.5 L 8 1";
+            stroke: #ffffff;
+            stroke-width: 1.6px;
+            fill: transparent;
+        }
+
+        Rectangle {
+            visible: root.indeterminate && !root.checked;
+            x: 3px;
+            y: 6.25px;
+            width: 8px;
+            height: 1.5px;
+            border-radius: 0.75px;
+            background: #ffffff;
+        }
+    }
+
+    TouchArea {
+        clicked => { root.toggled(); }
+    }
+}

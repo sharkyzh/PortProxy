@@ -28,6 +28,10 @@ pub enum ManagerCommand {
         id: String,
         completion: Option<std::sync::mpsc::Sender<bool>>,
     },
+    StopRules {
+        ids: Vec<String>,
+        completion: Option<std::sync::mpsc::Sender<Vec<String>>>,
+    },
     StartAll(Vec<ForwardRule>),
     StopAll,
     Shutdown(std::sync::mpsc::Sender<()>),

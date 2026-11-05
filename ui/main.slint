@@ -1,10 +1,11 @@
 import { ComboBox, ScrollView, VerticalBox, HorizontalBox } from "std-widgets.slint";
-import { AppButton, AppCheckBox, FilterChip, IconButton, LinkButton, MenuEntry, MiniButton, StatusBadge } from "components.slint";
+import { AppButton, AppCheckBox, FilterChip, IconButton, LinkButton, MenuEntry, MiniButton, StatusBadge, TableCheckBox } from "components.slint";
 import { RuleDialog } from "rule-dialog.slint";
 
 export struct RuleRow {
     id: string,
     name: string,
+    selected: bool,
     listen: string,
     target: string,
     status: string,
@@ -40,6 +41,11 @@ export component MainWindow inherits Window {
     in-out property <string> filter-mode: "all";
     in-out property <int> total-rules;
     in-out property <int> running-rules;
+    in-out property <bool> batch-mode: false;
+    in-out property <int> selected-count;
+    in-out property <bool> all-visible-selected;
+    in-out property <bool> partial-selection;
+    in-out property <string> delete-selected-label: "删除选中";
     in-out property <string> traffic-up;
     in-out property <string> traffic-down;
     in-out property <string> empty-title;
@@ -50,12 +56,20 @@ export component MainWindow inherits Window {
     in-out property <int> menu-index;
     in-out property <string> menu-rule-id;
     in-out property <length> table-scroll-y;
+    in-out property <bool> error-tip-visible: false;
+    in-out property <length> error-tip-x;
+    in-out property <length> error-tip-y;
+    in-out property <string> error-tip-title;
+    in-out property <string> error-tip-text;
+    in-out property <bool> error-tip-warning: false;
+    in-out property <string> error-tip-owner;
 
     in-out property <string> dialog-title;
     in-out property <bool> dialog-visible;
     in-out property <[string]> listen-addresses;
-    property <bool> delete-confirm-visible: false;
-    property <string> delete-confirm-rule-id: "";
+    in-out property <bool> delete-confirm-visible: false;
+    in-out property <string> delete-confirm-title;
+    in-out property <string> delete-confirm-message;
     in-out property <string> form-name;
     in-out property <string> form-listen-address;
     in-out property <string> form-listen-port;
@@ -69,7 +83,13 @@ export component MainWindow inherits Window {
 
     callback new-rule;
     callback edit-rule(string);
-    callback delete-rule(string);
+    callback request-delete-rule(string);
+    callback request-delete-selected;
+    callback confirm-delete;
+    callback cancel-delete;
+    callback toggle-rule-selection(string);
+    callback toggle-select-all-visible;
+    callback batch-mode-changed;
     callback toggle-rule(string);
     callback start-all;
     callback stop-all;
@@ -90,12 +110,16 @@ export component MainWindow inherits Window {
         key-pressed(event) => {
             if (event.text == Key.Escape) {
                 if (root.delete-confirm-visible) {
-                    root.delete-confirm-visible = false;
-                    root.delete-confirm-rule-id = "";
+                    root.cancel-delete();
                     return accept;
                 }
                 if (root.dialog-visible) {
                     root.cancel-rule();
+                    return accept;
+                }
+                if (root.batch-mode) {
+                    root.batch-mode = false;
+                    root.batch-mode-changed();
                     return accept;
                 }
                 if (root.menu-visible) {
@@ -242,18 +266,38 @@ export component MainWindow inherits Window {
 
                 Rectangle { horizontal-stretch: 1; background: transparent; }
 
-                AppButton {
+                if !root.batch-mode : AppButton {
+                    label: "批量操作";
+                    clicked => {
+                        root.batch-mode = true;
+                        root.batch-mode-changed();
+                    }
+                }
+                if !root.batch-mode : AppButton {
                     label: "启动全部";
                     icon: "play";
                     enabled: root.total-rules > root.running-rules;
                     clicked => { root.start-all(); }
                 }
-                AppButton {
+                if !root.batch-mode : AppButton {
                     label: "停止全部";
                     icon: "stop";
                     danger: true;
                     enabled: root.running-rules > 0;
                     clicked => { root.stop-all(); }
+                }
+                if root.batch-mode : AppButton {
+                    label: "取消批量";
+                    clicked => {
+                        root.batch-mode = false;
+                        root.batch-mode-changed();
+                    }
+                }
+                if root.batch-mode : AppButton {
+                    label: root.delete-selected-label;
+                    danger: true;
+                    enabled: root.selected-count > 0;
+                    clicked => { root.request-delete-selected(); }
                 }
             }
 
@@ -325,6 +369,19 @@ export component MainWindow inherits Window {
                             padding-right: 12px;
                             spacing: 10px;
 
+                            if root.batch-mode : Rectangle {
+                                width: 24px;
+                                background: transparent;
+
+                                TableCheckBox {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    checked: root.all-visible-selected;
+                                    indeterminate: root.partial-selection;
+                                    toggled => { root.toggle-select-all-visible(); }
+                                }
+                            }
+
                             Rectangle {
                                 horizontal-stretch: 1.5;
                                 min-width: 150px;
@@ -349,17 +406,20 @@ export component MainWindow inherits Window {
 
                                 Text { x: 0px; width: 100%; height: 100%; text: "目标端点"; color: #6b7a90; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
                             }
-                            Text { text: "状态"; width: 80px; color: #6b7a90; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
+                            Text { text: "状态"; width: 100px; color: #6b7a90; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
                             Text { text: "连接"; width: 56px; color: #6b7a90; font-size: 11.5px; font-weight: 600; horizontal-alignment: right; vertical-alignment: center; }
                             Text { text: "流量"; width: 104px; color: #6b7a90; font-size: 11.5px; font-weight: 600; horizontal-alignment: right; vertical-alignment: center; }
-                            Text { text: "操作"; width: 150px; color: #6b7a90; font-size: 11.5px; font-weight: 600; horizontal-alignment: right; vertical-alignment: center; }
+                            Text { text: "操作"; width: root.batch-mode ? 116px : 150px; color: #6b7a90; font-size: 11.5px; font-weight: 600; horizontal-alignment: right; vertical-alignment: center; }
                         }
                     }
 
                     ScrollView {
                         vertical-stretch: 1;
                         content-y <=> root.table-scroll-y;
-                        scrolled => { root.menu-visible = false; }
+                        scrolled => {
+                            root.menu-visible = false;
+                            root.error-tip-visible = false;
+                        }
 
                         VerticalLayout {
                             width: 100%;
@@ -367,12 +427,18 @@ export component MainWindow inherits Window {
 
                             for row[index] in root.rules : Rectangle {
                                 height: 54px;
-                                background: row-touch.has-hover ? #f8fafc : #ffffff;
+                                background: row-touch.has-hover || status-touch.has-hover
+                                    ? #f8fafc
+                                    : #ffffff;
 
                                 animate background { duration: 100ms; }
 
                                 row-touch := TouchArea {
-                                    double-clicked => { root.edit-rule(row.id); }
+                                    double-clicked => {
+                                        if (!root.batch-mode) {
+                                            root.edit-rule(row.id);
+                                        }
+                                    }
                                 }
 
                                 Rectangle {
@@ -399,6 +465,18 @@ export component MainWindow inherits Window {
                                     padding-right: 12px;
                                     spacing: 10px;
 
+                                    if root.batch-mode : Rectangle {
+                                        width: 24px;
+                                        background: transparent;
+
+                                        TableCheckBox {
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                            checked: row.selected;
+                                            toggled => { root.toggle-rule-selection(row.id); }
+                                        }
+                                    }
+
                                     Rectangle {
                                         horizontal-stretch: 1.5;
                                         min-width: 150px;
@@ -407,22 +485,12 @@ export component MainWindow inherits Window {
 
                                         Text {
                                             x: 0px;
-                                            y: row.error == "" ? (parent.height - self.height) / 2 - 1px : 12px;
-                                            width: 100%;
+                                            y: (parent.height - self.height) / 2 - 1px;
+                                            width: parent.width;
                                             text: row.name;
                                             color: #0f172a;
                                             font-size: 13px;
                                             font-weight: 600;
-                                            overflow: elide;
-                                        }
-                                        Text {
-                                            visible: row.error != "";
-                                            x: 0px;
-                                            y: 33px;
-                                            width: 100%;
-                                            text: row.error;
-                                            color: #dc2626;
-                                            font-size: 10.5px;
                                             overflow: elide;
                                         }
                                     }
@@ -462,14 +530,59 @@ export component MainWindow inherits Window {
                                         }
                                     }
 
-                                    Rectangle {
-                                        width: 80px;
+                                    status-cell := Rectangle {
+                                        width: 100px;
                                         background: transparent;
 
-                                        StatusBadge {
-                                            kind: row.status_kind;
-                                            label: row.status;
+                                        HorizontalLayout {
                                             y: (parent.height - self.height) / 2;
+                                            height: self.preferred-height;
+                                            spacing: 6px;
+                                            cross-axis-alignment: center;
+
+                                            StatusBadge {
+                                                kind: row.status_kind;
+                                                label: row.status;
+                                            }
+
+                                            if row.error != "" : Rectangle {
+                                                width: 16px;
+                                                height: 16px;
+                                                border-radius: 8px;
+                                                background: row.status_kind == "error" ? #fee2e2 : #fef3c7;
+
+                                                Text {
+                                                    width: 100%;
+                                                    height: 100%;
+                                                    text: "!";
+                                                    color: row.status_kind == "error" ? #b91c1c : #b45309;
+                                                    font-size: 11px;
+                                                    font-weight: 700;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+
+                                        status-touch := TouchArea {
+                                            enabled: row.error != "";
+
+                                            changed has-hover => {
+                                                if (status-touch.has-hover) {
+                                                    root.error-tip-owner = row.id;
+                                                    root.error-tip-x = status-touch.absolute-position.x - root.absolute-position.x;
+                                                    root.error-tip-y = status-touch.absolute-position.y - root.absolute-position.y + 34px;
+                                                    root.error-tip-title = row.status_kind == "error"
+                                                        ? "规则启动失败"
+                                                        : "规则运行提示";
+                                                    root.error-tip-text = row.error;
+                                                    root.error-tip-warning = row.status_kind != "error";
+                                                    root.error-tip-visible = true;
+                                                } else if (root.error-tip-owner == row.id) {
+                                                    root.error-tip-owner = "";
+                                                    root.error-tip-visible = false;
+                                                }
+                                            }
                                         }
                                     }
 
@@ -510,7 +623,7 @@ export component MainWindow inherits Window {
                                     }
 
                                     Rectangle {
-                                        width: 150px;
+                                        width: root.batch-mode ? 116px : 150px;
                                         background: transparent;
 
                                         HorizontalLayout {
@@ -770,6 +883,43 @@ export component MainWindow inherits Window {
             }
         }
 
+        // ---------- rule error tooltip ----------
+        if root.error-tip-visible : Rectangle {
+            x: max(8px, min(root.error-tip-x, root.width - 368px));
+            y: max(8px, min(root.error-tip-y, root.height - self.height - 8px));
+            width: 360px;
+            height: tip-card.preferred-height;
+            background: transparent;
+
+            tip-card := Rectangle {
+                width: 100%;
+                background: #0f172a;
+                border-radius: 7px;
+                drop-shadow-blur: 14px;
+                drop-shadow-color: #0f172a40;
+                drop-shadow-offset-y: 4px;
+
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 4px;
+
+                    Text {
+                        text: root.error-tip-title;
+                        color: root.error-tip-warning ? #fcd34d : #fca5a5;
+                        font-size: 11px;
+                        font-weight: 600;
+                    }
+                    Text {
+                        width: 100%;
+                        text: root.error-tip-text;
+                        color: #f8fafc;
+                        font-size: 11.5px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+
         // ---------- row context menu ----------
         if root.menu-visible : Rectangle {
             x: 0px;
@@ -811,8 +961,7 @@ export component MainWindow inherits Window {
                     danger: true;
                     clicked => {
                         root.menu-visible = false;
-                        root.delete-confirm-rule-id = root.menu-rule-id;
-                        root.delete-confirm-visible = true;
+                        root.request-delete-rule(root.menu-rule-id);
                     }
                 }
             }
@@ -866,10 +1015,7 @@ export component MainWindow inherits Window {
             background: #0f172a75;
 
             TouchArea {
-                clicked => {
-                    root.delete-confirm-visible = false;
-                    root.delete-confirm-rule-id = "";
-                }
+                clicked => { root.cancel-delete(); }
             }
 
             Rectangle {
@@ -895,13 +1041,13 @@ export component MainWindow inherits Window {
                     spacing: 6px;
 
                     Text {
-                        text: "删除规则";
+                        text: root.delete-confirm-title;
                         color: #0f172a;
                         font-size: 16px;
                         font-weight: 600;
                     }
                     Text {
-                        text: "确认删除这条转发规则吗？";
+                        text: root.delete-confirm-message;
                         color: #334155;
                         font-size: 13px;
                     }
@@ -922,23 +1068,55 @@ export component MainWindow inherits Window {
 
                         AppButton {
                             label: "取消";
-                            clicked => {
-                                root.delete-confirm-visible = false;
-                                root.delete-confirm-rule-id = "";
-                            }
+                            clicked => { root.cancel-delete(); }
                         }
                         AppButton {
                             label: "删除";
                             danger: true;
-                            clicked => {
-                                root.delete-rule(root.delete-confirm-rule-id);
-                                root.delete-confirm-visible = false;
-                                root.delete-confirm-rule-id = "";
-                            }
+                            clicked => { root.confirm-delete(); }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+// 系统托盘：Windows 上底层仍是 Shell_NotifyIcon，由 Slint 后端负责图标、菜单与生命周期。
+export component TrayMenu inherits SystemTrayIcon {
+    icon: @image-url("../assets/tray-icon.png");
+    tooltip: "TCP Forwarder";
+    title: "TCP Forwarder";
+
+    callback show-window();
+    callback start-all();
+    callback stop-all();
+    callback open-config();
+    callback exit-requested();
+
+    clicked => { root.show-window(); }
+
+    Menu {
+        MenuItem {
+            title: "显示主窗口";
+            activated => { root.show-window(); }
+        }
+        MenuItem {
+            title: "启动全部规则";
+            activated => { root.start-all(); }
+        }
+        MenuItem {
+            title: "停止全部规则";
+            activated => { root.stop-all(); }
+        }
+        MenuItem {
+            title: "打开配置目录";
+            activated => { root.open-config(); }
+        }
+        MenuSeparator { }
+        MenuItem {
+            title: "退出";
+            activated => { root.exit-requested(); }
         }
     }
 }

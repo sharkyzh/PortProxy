@@ -1,10 +1,9 @@
 #[cfg(windows)]
 use crate::platform::set_window_icon;
-use crate::platform::{TrayEvent, TrayHandle};
 use if_addrs::get_if_addrs;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
 use std::collections::{HashMap, HashSet};
-use std::sync::{mpsc::Receiver, Arc, Mutex};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use tcp_forwarder::config::{validate_rules, AppConfig, ConfigStore, ForwardRule};
 use tcp_forwarder::core::{spawn_manager, ManagerEvent, ManagerHandle, RuleStatus};
@@ -65,9 +64,13 @@ struct AppState {
     recent_logs: Vec<RecentLog>,
     search_query: String,
     filter_mode: String,
+    selected_ids: HashSet<String>,
+    pending_delete_ids: Vec<String>,
     close_to_tray_snapshot: bool,
-    tray: Option<TrayHandle>,
-    tray_notified_failures: HashSet<String>,
+    /// 托盘组件实例由 `run()` 持有（Slint 组件不是 `Send`，不能跨线程共享），
+    /// 这里只记录托盘是否可用，供关闭窗口时判断是否隐藏到托盘。
+    tray_available: bool,
+    reported_failures: HashSet<String>,
     shutdown_started: bool,
 }
 
@@ -89,19 +92,23 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         notice = append_notice(notice, format!("日志初始化失败：{error}"));
     }
 
-    let (tray, tray_rx) = if close_to_tray_snapshot {
-        match TrayHandle::start() {
-            Ok((tray, receiver)) => (Some(tray), Some(receiver)),
+    let window = MainWindow::new()?;
+    // 托盘必须在主窗口创建之后实例化：此时 Slint 后端才完成初始化。
+    // 组件实例留在本函数里持有，不放进 `AppState`——Slint 组件不是 `Send`，
+    // 而 `AppState` 会随事件泵跨线程共享。
+    let tray = if close_to_tray_snapshot {
+        match TrayMenu::new() {
+            Ok(tray) => Some(tray),
             Err(error) => {
                 notice = append_notice(
                     notice,
                     format!("系统托盘初始化失败：{error}；托盘不可用，关闭窗口将退出"),
                 );
-                (None, None)
+                None
             }
         }
     } else {
-        (None, None)
+        None
     };
 
     let startup_message = format!("程序启动，共加载 {} 条规则", config.rules.len());
@@ -120,7 +127,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         recent_logs.push(RecentLog::new("ERROR", notice.clone()));
     }
 
-    let window = MainWindow::new()?;
     let config_path = store
         .as_ref()
         .map(|store| store.path().display().to_string())
@@ -142,9 +148,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         recent_logs,
         search_query: String::new(),
         filter_mode: "all".to_owned(),
+        selected_ids: HashSet::new(),
+        pending_delete_ids: Vec::new(),
         close_to_tray_snapshot,
-        tray,
-        tray_notified_failures: HashSet::new(),
+        tray_available: tray.is_some(),
+        reported_failures: HashSet::new(),
         shutdown_started: false,
     }));
 
@@ -160,14 +168,30 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     window.set_menu_visible(false);
     window.set_menu_index(0);
     window.set_menu_rule_id("".into());
+    window.set_batch_mode(false);
+    window.set_selected_count(0);
+    window.set_all_visible_selected(false);
+    window.set_partial_selection(false);
+    window.set_delete_selected_label("删除选中".into());
+    window.set_delete_confirm_visible(false);
+    window.set_delete_confirm_title("".into());
+    window.set_delete_confirm_message("".into());
     refresh_rules(&window, &state);
     install_callbacks(&window, &state);
     install_close_behavior(&window, &state);
 
     spawn_manager_event_pump(window.as_weak(), state.clone(), event_rx);
-    if close_to_tray_snapshot {
-        if let Some(tray_rx) = tray_rx {
-            spawn_tray_event_pump(window.as_weak(), state.clone(), tray_rx);
+    if let Some(tray) = &tray {
+        install_tray_callbacks(tray, &window, &state);
+        if let Err(error) = tray.show() {
+            set_notice(
+                &window,
+                &state,
+                format!("系统托盘初始化失败：{error}；托盘不可用，关闭窗口将退出"),
+            );
+            if let Ok(mut state) = state.lock() {
+                state.tray_available = false;
+            }
         }
     }
 
@@ -196,6 +220,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let result = window.run();
+    // 先释放托盘组件移除通知区图标，再做退出收尾。
+    drop(tray);
     request_shutdown(&state);
     result?;
     Ok(())
@@ -234,9 +260,65 @@ fn install_callbacks(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
 
     let weak = window.as_weak();
     let state_ref = state.clone();
-    window.on_delete_rule(move |id| {
+    window.on_request_delete_rule(move |id| {
         if let Some(window) = weak.upgrade() {
-            delete_rule(&window, &state_ref, id.to_string());
+            request_delete_rule(&window, &state_ref, id.to_string());
+        }
+    });
+
+    let weak = window.as_weak();
+    let state_ref = state.clone();
+    window.on_request_delete_selected(move || {
+        if let Some(window) = weak.upgrade() {
+            request_delete_selected(&window, &state_ref);
+        }
+    });
+
+    let weak = window.as_weak();
+    let state_ref = state.clone();
+    window.on_confirm_delete(move || {
+        if let Some(window) = weak.upgrade() {
+            confirm_delete(&window, &state_ref);
+        }
+    });
+
+    let weak = window.as_weak();
+    let state_ref = state.clone();
+    window.on_cancel_delete(move || {
+        if let Some(window) = weak.upgrade() {
+            window.set_delete_confirm_visible(false);
+            if let Ok(mut state) = state_ref.lock() {
+                state.pending_delete_ids.clear();
+            }
+        }
+    });
+
+    let weak = window.as_weak();
+    let state_ref = state.clone();
+    window.on_batch_mode_changed(move || {
+        if let Some(window) = weak.upgrade() {
+            if !window.get_batch_mode() {
+                if let Ok(mut state) = state_ref.lock() {
+                    state.selected_ids.clear();
+                }
+            }
+            refresh_rules(&window, &state_ref);
+        }
+    });
+
+    let weak = window.as_weak();
+    let state_ref = state.clone();
+    window.on_toggle_rule_selection(move |id| {
+        if let Some(window) = weak.upgrade() {
+            toggle_rule_selection(&window, &state_ref, id.to_string());
+        }
+    });
+
+    let weak = window.as_weak();
+    let state_ref = state.clone();
+    window.on_toggle_select_all_visible(move || {
+        if let Some(window) = weak.upgrade() {
+            toggle_select_all_visible(&window, &state_ref);
         }
     });
 
@@ -296,6 +378,7 @@ fn install_callbacks(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
             if let Ok(mut state) = state_ref.lock() {
                 state.search_query = window.get_search_query().to_string();
                 state.filter_mode = window.get_filter_mode().to_string();
+                state.selected_ids.clear();
             }
             window.set_menu_visible(false);
             refresh_rules(&window, &state_ref);
@@ -311,6 +394,7 @@ fn install_callbacks(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
             if let Ok(mut state) = state_ref.lock() {
                 state.search_query.clear();
                 state.filter_mode = "all".to_owned();
+                state.selected_ids.clear();
             }
             refresh_rules(&window, &state_ref);
         }
@@ -381,7 +465,7 @@ fn install_close_behavior(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
     window.window().on_close_requested(move || {
         let should_hide = state_ref
             .lock()
-            .map(|state| should_hide_to_tray(state.close_to_tray_snapshot, state.tray.is_some()))
+            .map(|state| should_hide_to_tray(state.close_to_tray_snapshot, state.tray_available))
             .unwrap_or(false);
         if should_hide {
             if let Some(window) = weak.upgrade() {
@@ -400,13 +484,13 @@ fn should_hide_to_tray(close_to_tray_snapshot: bool, tray_exists: bool) -> bool 
 }
 
 fn request_shutdown(state: &Arc<Mutex<AppState>>) {
-    let (manager, tray) = match state.lock() {
+    let manager = match state.lock() {
         Ok(mut state) => {
             if state.shutdown_started {
                 return;
             }
             state.shutdown_started = true;
-            (state.manager.clone(), state.tray.take())
+            state.manager.clone()
         }
         Err(_) => {
             slint::quit_event_loop().ok();
@@ -415,9 +499,6 @@ fn request_shutdown(state: &Arc<Mutex<AppState>>) {
     };
 
     let _ = manager.shutdown();
-    if let Some(tray) = tray {
-        tray.shutdown();
-    }
     slint::quit_event_loop().ok();
 }
 
@@ -569,23 +650,119 @@ fn save_rule(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
     set_notice(window, state, "规则已保存".to_owned());
 }
 
-fn delete_rule(window: &MainWindow, state: &Arc<Mutex<AppState>>, id: String) {
-    let (candidate, original_rule, store, manager) = match state.lock() {
+fn request_delete_rule(window: &MainWindow, state: &Arc<Mutex<AppState>>, id: String) {
+    match state.lock() {
+        Ok(mut app_state) => {
+            if !app_state.config.rules.iter().any(|rule| rule.id == id) {
+                drop(app_state);
+                return set_notice(window, state, "找不到要删除的规则".to_owned());
+            }
+            app_state.pending_delete_ids = vec![id];
+        }
+        Err(_) => return set_notice(window, state, "程序状态暂时不可用".to_owned()),
+    }
+    window.set_delete_confirm_title("删除规则".into());
+    window.set_delete_confirm_message("确认删除这条转发规则吗？".into());
+    window.set_delete_confirm_visible(true);
+}
+
+fn request_delete_selected(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
+    let ids = match state.lock() {
         Ok(app_state) => {
-            let Some(original_rule) = app_state
+            let visible = visible_rule_ids(&app_state);
+            app_state
                 .config
                 .rules
                 .iter()
-                .find(|rule| rule.id == id)
-                .cloned()
-            else {
-                return set_notice(window, state, "找不到要删除的规则".to_owned());
-            };
+                .filter(|rule| {
+                    visible.contains(&rule.id) && app_state.selected_ids.contains(&rule.id)
+                })
+                .map(|rule| rule.id.clone())
+                .collect::<Vec<_>>()
+        }
+        Err(_) => return set_notice(window, state, "程序状态暂时不可用".to_owned()),
+    };
+    if ids.is_empty() {
+        return set_hint(window, state, "请先选择要删除的规则".to_owned());
+    }
+    let count = ids.len();
+    if let Ok(mut app_state) = state.lock() {
+        app_state.pending_delete_ids = ids;
+    }
+    window.set_delete_confirm_title(
+        if count == 1 {
+            "删除规则"
+        } else {
+            "批量删除规则"
+        }
+        .into(),
+    );
+    window.set_delete_confirm_message(format!("确认删除选中的 {count} 条转发规则吗？").into());
+    window.set_delete_confirm_visible(true);
+}
+
+fn confirm_delete(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
+    let ids = match state.lock() {
+        Ok(mut app_state) => std::mem::take(&mut app_state.pending_delete_ids),
+        Err(_) => return set_notice(window, state, "程序状态暂时不可用".to_owned()),
+    };
+    window.set_delete_confirm_visible(false);
+    if ids.is_empty() {
+        return;
+    }
+    delete_rules(window, state, ids);
+}
+
+fn toggle_rule_selection(window: &MainWindow, state: &Arc<Mutex<AppState>>, id: String) {
+    if let Ok(mut app_state) = state.lock() {
+        if !app_state.selected_ids.remove(&id) {
+            app_state.selected_ids.insert(id);
+        }
+    }
+    refresh_rules(window, state);
+}
+
+fn toggle_select_all_visible(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
+    if let Ok(mut app_state) = state.lock() {
+        let visible = visible_rule_ids(&app_state);
+        if !visible.is_empty() && visible.iter().all(|id| app_state.selected_ids.contains(id)) {
+            for id in visible {
+                app_state.selected_ids.remove(&id);
+            }
+        } else {
+            app_state.selected_ids.extend(visible);
+        }
+    }
+    refresh_rules(window, state);
+}
+
+fn delete_rules(window: &MainWindow, state: &Arc<Mutex<AppState>>, ids: Vec<String>) {
+    let requested: HashSet<String> = ids.into_iter().collect();
+    let (candidate, removed, store, manager) = match state.lock() {
+        Ok(app_state) => {
+            let mut removed = Vec::new();
+            for rule in &app_state.config.rules {
+                if requested.contains(&rule.id) {
+                    let was_running = app_state
+                        .stats
+                        .get(&rule.id)
+                        .map(|stats| {
+                            matches!(stats.status, RuleStatus::Running | RuleStatus::Starting)
+                        })
+                        .unwrap_or(false);
+                    removed.push((rule.clone(), was_running));
+                }
+            }
+            if removed.is_empty() {
+                drop(app_state);
+                refresh_rules(window, state);
+                return set_notice(window, state, "选中的规则已不存在".to_owned());
+            }
             let mut candidate = app_state.config.clone();
-            candidate.rules.retain(|rule| rule.id != id);
+            candidate.rules.retain(|rule| !requested.contains(&rule.id));
             (
                 candidate,
-                original_rule,
+                removed,
                 app_state.store.clone(),
                 app_state.manager.clone(),
             )
@@ -599,27 +776,46 @@ fn delete_rule(window: &MainWindow, state: &Arc<Mutex<AppState>>, id: String) {
         return set_notice(window, state, "配置目录不可用，无法保存配置".to_owned());
     };
 
-    let was_running = match manager.stop_rule_and_wait(id.clone()) {
-        Ok(was_running) => was_running,
-        Err(error) => return set_notice(window, state, format!("无法停止规则：{error}")),
-    };
+    let target_ids = removed
+        .iter()
+        .map(|(rule, _)| rule.id.clone())
+        .collect::<Vec<_>>();
+    if let Err(error) = manager.stop_rules_and_wait(target_ids) {
+        return set_notice(window, state, format!("无法停止规则：{error}"));
+    }
     if let Err(error) = store.save(&candidate) {
-        let mut message = error.to_string();
-        if was_running {
-            if let Err(restart_error) = manager.start_rule(original_rule) {
-                message = format!("{message}；恢复原规则失败：{restart_error}");
+        let mut message = format!("删除规则失败：{error}");
+        let mut restart_failures = Vec::new();
+        for (rule, _) in removed.iter().filter(|(_, was_running)| *was_running) {
+            if let Err(restart_error) = manager.start_rule(rule.clone()) {
+                restart_failures.push(format!("{}（{restart_error}）", rule.name));
             }
+        }
+        if !restart_failures.is_empty() {
+            message = format!("{message}；恢复运行失败：{}", restart_failures.join("，"));
         }
         return set_notice(window, state, message);
     }
 
-    if let Ok(mut state) = state.lock() {
-        state.config = candidate;
-        state.stats.remove(&id);
-        state.notice = "规则已删除".to_owned();
+    let count = removed.len();
+    if let Ok(mut app_state) = state.lock() {
+        app_state.config = candidate;
+        for (rule, _) in &removed {
+            app_state.stats.remove(&rule.id);
+            app_state.selected_ids.remove(&rule.id);
+            app_state.reported_failures.remove(&rule.id);
+        }
+        if app_state
+            .editing_id
+            .as_ref()
+            .is_some_and(|id| requested.contains(id))
+        {
+            app_state.editing_id = None;
+        }
+        app_state.notice = format!("已删除 {count} 条规则");
     }
     refresh_rules(window, state);
-    set_notice(window, state, "规则已删除".to_owned());
+    set_notice(window, state, format!("已删除 {count} 条规则"));
 }
 
 fn toggle_rule(window: &MainWindow, state: &Arc<Mutex<AppState>>, id: String) {
@@ -791,33 +987,51 @@ fn spawn_manager_event_pump(
         .expect("failed to spawn event pump");
 }
 
-fn spawn_tray_event_pump(
-    weak: Weak<MainWindow>,
-    state: Arc<Mutex<AppState>>,
-    receiver: Receiver<TrayEvent>,
-) {
-    thread::Builder::new()
-        .name("tcp-forwarder-tray-events".to_owned())
-        .spawn(move || {
-            while let Ok(event) = receiver.recv() {
-                let weak = weak.clone();
-                let state = state.clone();
-                if slint::invoke_from_event_loop(move || {
-                    if let Some(window) = weak.upgrade() {
-                        apply_tray_event(&window, &state, event);
-                    }
-                })
-                .is_err()
-                {
-                    break;
-                }
-            }
-        })
-        .expect("failed to spawn tray event pump");
+/// 托盘菜单/左键动作都跑在 UI 线程上，直接映射到既有业务函数即可。
+fn install_tray_callbacks(tray: &TrayMenu, window: &MainWindow, state: &Arc<Mutex<AppState>>) {
+    let weak = window.as_weak();
+    tray.on_show_window(move || {
+        if let Some(window) = weak.upgrade() {
+            show_main_window(&window);
+        }
+    });
+
+    let weak = window.as_weak();
+    let state_ref = state.clone();
+    tray.on_start_all(move || {
+        if let Some(window) = weak.upgrade() {
+            start_all(&window, &state_ref);
+        }
+    });
+
+    let weak = window.as_weak();
+    let state_ref = state.clone();
+    tray.on_stop_all(move || {
+        if let Some(window) = weak.upgrade() {
+            stop_all(&window, &state_ref);
+        }
+    });
+
+    let weak = window.as_weak();
+    let state_ref = state.clone();
+    tray.on_open_config(move || {
+        if let Some(window) = weak.upgrade() {
+            open_config_directory(&window, &state_ref);
+        }
+    });
+
+    let state_ref = state.clone();
+    tray.on_exit_requested(move || {
+        request_shutdown(&state_ref);
+    });
+}
+
+fn show_main_window(window: &MainWindow) {
+    window.window().set_minimized(false);
+    window.show().ok();
 }
 
 fn apply_manager_event(window: &MainWindow, state: &Arc<Mutex<AppState>>, event: ManagerEvent) {
-    let mut tray_notification = None;
     if let Ok(mut state) = state.lock() {
         match event {
             ManagerEvent::RuleStatus {
@@ -825,11 +1039,10 @@ fn apply_manager_event(window: &MainWindow, state: &Arc<Mutex<AppState>>, event:
                 status,
                 message,
             } => {
-                let should_notify =
-                    should_notify_rule_failure(&mut state.tray_notified_failures, &id, &status);
-                let notification_rule_id = id.clone();
-                {
-                    let stats = state.stats.entry(id).or_default();
+                let should_report =
+                    should_report_rule_failure(&mut state.reported_failures, &id, &status);
+                let reported_rule_id = id.clone();
+                if let Some(stats) = state.stats.get_mut(&id) {
                     stats.status = status.clone();
                     if matches!(status, RuleStatus::Stopped) {
                         stats.active_connections = 0;
@@ -840,42 +1053,57 @@ fn apply_manager_event(window: &MainWindow, state: &Arc<Mutex<AppState>>, event:
                         stats.last_error.clear();
                     }
                 }
-                if should_notify {
+                if should_report {
                     let rule_name = state
                         .config
                         .rules
                         .iter()
-                        .find(|rule| rule.id == notification_rule_id)
+                        .find(|rule| rule.id == reported_rule_id)
                         .map(|rule| rule.name.clone())
-                        .unwrap_or(notification_rule_id);
-                    tray_notification = Some((
-                        format!("规则启动失败：{rule_name}"),
-                        message
-                            .unwrap_or_else(|| "规则启动失败，请查看主窗口中的错误信息".to_owned()),
-                    ));
+                        .unwrap_or(reported_rule_id);
+                    let detail = message
+                        .unwrap_or_else(|| "规则启动失败，请查看主窗口中的错误信息".to_owned());
+                    let text = format!("规则启动失败：{rule_name}（{detail}）");
+                    let log_error = state
+                        .logger
+                        .as_ref()
+                        .and_then(|logger| logger.write("ERROR", &text).err())
+                        .map(|error| error.to_string());
+                    push_recent_log(&mut state, "ERROR", text.clone());
+                    state.notice = append_notice(state.notice.clone(), text);
+                    state.notice_warning = true;
+                    if let Some(error) = log_error {
+                        let logging_notice = format!("日志写入失败：{error}");
+                        state.notice = append_notice(state.notice.clone(), logging_notice.clone());
+                        push_recent_log(&mut state, "ERROR", logging_notice);
+                    }
                 }
             }
             ManagerEvent::ConnectionOpened { rule_id } => {
-                state.stats.entry(rule_id).or_default().active_connections += 1;
+                if let Some(stats) = state.stats.get_mut(&rule_id) {
+                    stats.active_connections += 1;
+                }
             }
             ManagerEvent::TrafficUpdated {
                 rule_id,
                 bytes_to_target,
                 bytes_to_client,
             } => {
-                let stats = state.stats.entry(rule_id).or_default();
-                stats.bytes_to_target = stats.bytes_to_target.saturating_add(bytes_to_target);
-                stats.bytes_to_client = stats.bytes_to_client.saturating_add(bytes_to_client);
+                if let Some(stats) = state.stats.get_mut(&rule_id) {
+                    stats.bytes_to_target = stats.bytes_to_target.saturating_add(bytes_to_target);
+                    stats.bytes_to_client = stats.bytes_to_client.saturating_add(bytes_to_client);
+                }
             }
             ManagerEvent::ConnectionClosed {
                 rule_id,
                 bytes_to_target,
                 bytes_to_client,
             } => {
-                let stats = state.stats.entry(rule_id).or_default();
-                stats.active_connections = stats.active_connections.saturating_sub(1);
-                stats.bytes_to_target = stats.bytes_to_target.saturating_add(bytes_to_target);
-                stats.bytes_to_client = stats.bytes_to_client.saturating_add(bytes_to_client);
+                if let Some(stats) = state.stats.get_mut(&rule_id) {
+                    stats.active_connections = stats.active_connections.saturating_sub(1);
+                    stats.bytes_to_target = stats.bytes_to_target.saturating_add(bytes_to_target);
+                    stats.bytes_to_client = stats.bytes_to_client.saturating_add(bytes_to_client);
+                }
             }
             ManagerEvent::Log {
                 rule_id,
@@ -904,7 +1132,9 @@ fn apply_manager_event(window: &MainWindow, state: &Arc<Mutex<AppState>>, event:
                 let is_warning = matches!(level.as_str(), "WARN" | "ERROR");
                 if is_warning {
                     if let Some(id) = rule_id.as_ref() {
-                        state.stats.entry(id.clone()).or_default().last_error = message.clone();
+                        if let Some(stats) = state.stats.get_mut(id) {
+                            stats.last_error = message.clone();
+                        }
                     }
                 }
                 let log_error = state
@@ -925,15 +1155,6 @@ fn apply_manager_event(window: &MainWindow, state: &Arc<Mutex<AppState>>, event:
                 }
             }
         }
-        let notification_error = tray_notification.as_ref().and_then(|(title, message)| {
-            state
-                .tray
-                .as_ref()
-                .and_then(|tray| tray.notify(title, message).err())
-        });
-        if let Some(error) = notification_error {
-            state.notice = append_notice(state.notice.clone(), format!("托盘通知失败：{error}"));
-        }
     }
     refresh_rules(window, state);
     if let Ok(state) = state.lock() {
@@ -942,36 +1163,25 @@ fn apply_manager_event(window: &MainWindow, state: &Arc<Mutex<AppState>>, event:
     }
 }
 
-fn should_notify_rule_failure(
-    notified_failures: &mut HashSet<String>,
+/// 规则启动失败只上报一次（同一次启动尝试内去重），避免状态事件重复刷提示。
+fn should_report_rule_failure(
+    reported_failures: &mut HashSet<String>,
     id: &str,
     status: &RuleStatus,
 ) -> bool {
     match status {
         RuleStatus::Starting | RuleStatus::Running => {
-            notified_failures.remove(id);
+            reported_failures.remove(id);
             false
         }
-        RuleStatus::Error => notified_failures.insert(id.to_owned()),
+        RuleStatus::Error => reported_failures.insert(id.to_owned()),
         RuleStatus::Stopped | RuleStatus::Stopping => false,
-    }
-}
-fn apply_tray_event(window: &MainWindow, state: &Arc<Mutex<AppState>>, event: TrayEvent) {
-    match event {
-        TrayEvent::Show => {
-            window.show().ok();
-        }
-        TrayEvent::StartAll => start_all(window, state),
-        TrayEvent::StopAll => stop_all(window, state),
-        TrayEvent::OpenConfig => open_config_directory(window, state),
-        TrayEvent::Exit => request_shutdown(state),
     }
 }
 
 fn refresh_rules(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
-    let Ok(state) = state.lock() else { return };
-    let query = state.search_query.trim().to_lowercase();
-    let filter_mode = state.filter_mode.as_str();
+    let Ok(mut state) = state.lock() else { return };
+    let visible_ids = visible_rule_ids(&state);
 
     let total_rules = state.config.rules.len() as i32;
     let mut running_rules = 0i32;
@@ -988,13 +1198,14 @@ fn refresh_rules(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
         traffic_up = traffic_up.saturating_add(stats.bytes_to_target);
         traffic_down = traffic_down.saturating_add(stats.bytes_to_client);
 
-        if !rule_matches_filter(rule, &stats.status, &query, filter_mode) {
+        if !visible_ids.contains(&rule.id) {
             continue;
         }
 
         rows.push(RuleRow {
             id: SharedString::from(rule.id.clone()),
             name: SharedString::from(rule.name.clone()),
+            selected: state.selected_ids.contains(&rule.id),
             listen: SharedString::from(format!(
                 "{}:{}",
                 display_listen_address(&rule.listen_address),
@@ -1015,7 +1226,21 @@ fn refresh_rules(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
         });
     }
 
+    state.selected_ids.retain(|id| visible_ids.contains(id));
+    let selected_count = state.selected_ids.len();
+    let all_selected = !visible_ids.is_empty() && selected_count == visible_ids.len();
+    let partial_selection = selected_count > 0 && !all_selected;
+    let delete_selected_label = if selected_count > 0 {
+        format!("删除选中 ({selected_count})")
+    } else {
+        "删除选中".to_owned()
+    };
+
     window.set_rules(ModelRc::new(VecModel::from(rows)));
+    window.set_selected_count(selected_count as i32);
+    window.set_all_visible_selected(all_selected);
+    window.set_partial_selection(partial_selection);
+    window.set_delete_selected_label(delete_selected_label.into());
     window.set_total_rules(total_rules);
     window.set_running_rules(running_rules);
     window.set_traffic_up(format_bytes(traffic_up).into());
@@ -1028,6 +1253,24 @@ fn refresh_rules(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
         window.set_empty_desc("试试更换搜索词或筛选条件".into());
     }
     window.set_logs(log_model(&state.recent_logs));
+}
+
+fn visible_rule_ids(state: &AppState) -> HashSet<String> {
+    let query = state.search_query.trim().to_lowercase();
+    state
+        .config
+        .rules
+        .iter()
+        .filter(|rule| {
+            let status = state
+                .stats
+                .get(&rule.id)
+                .map(|stats| stats.status.clone())
+                .unwrap_or(RuleStatus::Stopped);
+            rule_matches_filter(rule, &status, &query, state.filter_mode.as_str())
+        })
+        .map(|rule| rule.id.clone())
+        .collect()
 }
 
 fn rule_matches_filter(
@@ -1252,7 +1495,7 @@ fn format_bytes(value: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{should_hide_to_tray, should_notify_rule_failure};
+    use super::{should_hide_to_tray, should_report_rule_failure};
     use std::collections::HashSet;
     use tcp_forwarder::core::RuleStatus;
 
@@ -1264,30 +1507,30 @@ mod tests {
     }
 
     #[test]
-    fn rule_failure_notification_is_once_per_start_attempt() {
-        let mut notified = HashSet::new();
-        assert!(!should_notify_rule_failure(
-            &mut notified,
+    fn rule_failure_is_reported_once_per_start_attempt() {
+        let mut reported = HashSet::new();
+        assert!(!should_report_rule_failure(
+            &mut reported,
             "rule",
             &RuleStatus::Starting
         ));
-        assert!(should_notify_rule_failure(
-            &mut notified,
+        assert!(should_report_rule_failure(
+            &mut reported,
             "rule",
             &RuleStatus::Error
         ));
-        assert!(!should_notify_rule_failure(
-            &mut notified,
+        assert!(!should_report_rule_failure(
+            &mut reported,
             "rule",
             &RuleStatus::Error
         ));
-        assert!(!should_notify_rule_failure(
-            &mut notified,
+        assert!(!should_report_rule_failure(
+            &mut reported,
             "rule",
             &RuleStatus::Starting
         ));
-        assert!(should_notify_rule_failure(
-            &mut notified,
+        assert!(should_report_rule_failure(
+            &mut reported,
             "rule",
             &RuleStatus::Error
         ));

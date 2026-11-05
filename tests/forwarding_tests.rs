@@ -179,6 +179,46 @@ async fn multiple_rules_can_stop_independently() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn batch_stop_stops_running_rules_and_ignores_unknown_ids() {
+    let target_probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target_port = target_probe.local_addr().unwrap().port();
+    drop(target_probe);
+
+    let first_port = free_port().await;
+    let second_port = free_port().await;
+    let (manager, mut events) = spawn_manager();
+    manager
+        .start_all(vec![
+            rule("first", first_port, target_port),
+            rule("second", second_port, target_port),
+        ])
+        .unwrap();
+    wait_for_running(&mut events, "first").await;
+    wait_for_running(&mut events, "second").await;
+
+    let stop_manager = manager.clone();
+    let mut stopped = tokio::task::spawn_blocking(move || {
+        stop_manager.stop_rules_and_wait(vec![
+            "first".to_owned(),
+            "second".to_owned(),
+            "missing".to_owned(),
+        ])
+    })
+    .await
+    .expect("stop worker panicked")
+    .expect("batch stop failed");
+    stopped.sort();
+    assert_eq!(stopped, vec!["first".to_owned(), "second".to_owned()]);
+
+    assert!(TcpStream::connect(("127.0.0.1", first_port)).await.is_err());
+    assert!(TcpStream::connect(("127.0.0.1", second_port))
+        .await
+        .is_err());
+
+    shutdown_manager(manager).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn active_connection_reports_batched_traffic_without_duplicate_close_totals() {
     let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let target_address = target.local_addr().unwrap();
