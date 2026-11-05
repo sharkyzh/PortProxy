@@ -2,7 +2,9 @@
 use crate::platform::set_window_icon;
 use if_addrs::get_if_addrs;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use tcp_forwarder::config::{validate_rules, AppConfig, ConfigStore, ForwardRule};
@@ -66,9 +68,8 @@ struct AppState {
     filter_mode: String,
     selected_ids: HashSet<String>,
     pending_delete_ids: Vec<String>,
-    close_to_tray_snapshot: bool,
-    /// 托盘组件实例由 `run()` 持有（Slint 组件不是 `Send`，不能跨线程共享），
-    /// 这里只记录托盘是否可用，供关闭窗口时判断是否隐藏到托盘。
+    /// 托盘组件实例由 `run()` 通过 `Rc<RefCell<_>>` 持有（Slint 组件不是 `Send`，不能跨线程共享），
+    /// 这里只记录托盘当前是否可用，供关闭窗口时判断是否隐藏到托盘。
     tray_available: bool,
     reported_failures: HashSet<String>,
     shutdown_started: bool,
@@ -77,7 +78,6 @@ struct AppState {
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (manager, event_rx) = spawn_manager();
     let (store, mut config, mut notice) = load_configuration();
-    let close_to_tray_snapshot = config.close_to_tray;
     let (logger, logger_error) = match store.as_ref() {
         Some(store) => match store.path().parent() {
             Some(directory) => match FileLogger::in_directory(directory.join("logs")) {
@@ -94,22 +94,20 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let window = MainWindow::new()?;
     // 托盘必须在主窗口创建之后实例化：此时 Slint 后端才完成初始化。
-    // 组件实例留在本函数里持有，不放进 `AppState`——Slint 组件不是 `Send`，
-    // 而 `AppState` 会随事件泵跨线程共享。
-    let tray = if close_to_tray_snapshot {
+    // 组件实例留在 UI 线程上（Slint 组件不是 `Send`，不能放进跨线程共享的 `AppState`），
+    // 用 `Rc<RefCell<_>>` 交给回调，使「关闭窗口后继续后台运行」开关能立即创建/移除托盘。
+    let tray_slot: Rc<RefCell<Option<TrayMenu>>> = Rc::new(RefCell::new(None));
+    if config.close_to_tray {
         match TrayMenu::new() {
-            Ok(tray) => Some(tray),
+            Ok(tray) => *tray_slot.borrow_mut() = Some(tray),
             Err(error) => {
                 notice = append_notice(
                     notice,
                     format!("系统托盘初始化失败：{error}；托盘不可用，关闭窗口将退出"),
                 );
-                None
             }
         }
-    } else {
-        None
-    };
+    }
 
     let startup_message = format!("程序启动，共加载 {} 条规则", config.rules.len());
     if let Some(logger) = &logger {
@@ -150,8 +148,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         filter_mode: "all".to_owned(),
         selected_ids: HashSet::new(),
         pending_delete_ids: Vec::new(),
-        close_to_tray_snapshot,
-        tray_available: tray.is_some(),
+        tray_available: tray_slot.borrow().is_some(),
         reported_failures: HashSet::new(),
         shutdown_started: false,
     }));
@@ -177,12 +174,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     window.set_delete_confirm_title("".into());
     window.set_delete_confirm_message("".into());
     refresh_rules(&window, &state);
-    install_callbacks(&window, &state);
+    install_callbacks(&window, &state, &tray_slot);
     install_close_behavior(&window, &state);
 
     spawn_manager_event_pump(window.as_weak(), state.clone(), event_rx);
-    if let Some(tray) = &tray {
-        install_tray_callbacks(tray, &window, &state);
+    let startup_tray = tray_slot.borrow_mut().take();
+    if let Some(tray) = startup_tray {
+        install_tray_callbacks(&tray, &window, &state);
         if let Err(error) = tray.show() {
             set_notice(
                 &window,
@@ -192,6 +190,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             if let Ok(mut state) = state.lock() {
                 state.tray_available = false;
             }
+        } else {
+            *tray_slot.borrow_mut() = Some(tray);
         }
     }
 
@@ -221,7 +221,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let result = window.run();
     // 先释放托盘组件移除通知区图标，再做退出收尾。
-    drop(tray);
+    drop(tray_slot.borrow_mut().take());
     request_shutdown(&state);
     result?;
     Ok(())
@@ -241,7 +241,11 @@ fn load_configuration() -> (Option<ConfigStore>, AppConfig, String) {
     }
 }
 
-fn install_callbacks(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
+fn install_callbacks(
+    window: &MainWindow,
+    state: &Arc<Mutex<AppState>>,
+    tray_slot: &Rc<RefCell<Option<TrayMenu>>>,
+) {
     let weak = window.as_weak();
     let state_ref = state.clone();
     window.on_new_rule(move || {
@@ -410,14 +414,19 @@ fn install_callbacks(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
 
     let weak = window.as_weak();
     let state_ref = state.clone();
+    let tray_slot_ref = tray_slot.clone();
     window.on_save_close_to_tray(move || {
         if let Some(window) = weak.upgrade() {
-            save_close_to_tray(&window, &state_ref);
+            save_close_to_tray(&window, &state_ref, &tray_slot_ref);
         }
     });
 }
 
-fn save_close_to_tray(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
+fn save_close_to_tray(
+    window: &MainWindow,
+    state: &Arc<Mutex<AppState>>,
+    tray_slot: &Rc<RefCell<Option<TrayMenu>>>,
+) {
     let requested = window.get_close_to_tray();
     let (previous, store, mut candidate) = match state.lock() {
         Ok(state) => (
@@ -447,16 +456,56 @@ fn save_close_to_tray(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
         );
         return;
     };
+
+    // 开启时先确保托盘可用，避免配置已保存却无法在后台运行。
+    let new_tray = if requested && tray_slot.borrow().is_none() {
+        match TrayMenu::new() {
+            Ok(tray) => Some(tray),
+            Err(error) => {
+                window.set_close_to_tray(previous);
+                set_notice(
+                    window,
+                    state,
+                    format!("后台运行设置保存失败：系统托盘不可用（{error}）"),
+                );
+                return;
+            }
+        }
+    } else {
+        None
+    };
+
     candidate.close_to_tray = requested;
     if let Err(error) = store.save(&candidate) {
         window.set_close_to_tray(previous);
         set_notice(window, state, format!("后台运行设置保存失败：{error}"));
         return;
     }
+
+    // 保存成功后立即应用：开启时显示托盘图标，关闭时移除，无需重启。
+    if let Some(tray) = new_tray {
+        install_tray_callbacks(&tray, window, state);
+        if let Err(error) = tray.show() {
+            candidate.close_to_tray = previous;
+            let _ = store.save(&candidate);
+            window.set_close_to_tray(previous);
+            set_notice(
+                window,
+                state,
+                format!("后台运行设置保存失败：系统托盘不可用（{error}）"),
+            );
+            return;
+        }
+        *tray_slot.borrow_mut() = Some(tray);
+    } else if !requested {
+        drop(tray_slot.borrow_mut().take());
+    }
+
+    let tray_available = tray_slot.borrow().is_some();
     if let Ok(mut state) = state.lock() {
         state.config.close_to_tray = requested;
+        state.tray_available = tray_available;
     }
-    set_notice(window, state, "后台运行设置已保存，重启后生效".to_owned());
 }
 
 fn install_close_behavior(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
@@ -465,7 +514,7 @@ fn install_close_behavior(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
     window.window().on_close_requested(move || {
         let should_hide = state_ref
             .lock()
-            .map(|state| should_hide_to_tray(state.close_to_tray_snapshot, state.tray_available))
+            .map(|state| should_hide_to_tray(state.config.close_to_tray, state.tray_available))
             .unwrap_or(false);
         if should_hide {
             if let Some(window) = weak.upgrade() {
@@ -479,8 +528,8 @@ fn install_close_behavior(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
     });
 }
 
-fn should_hide_to_tray(close_to_tray_snapshot: bool, tray_exists: bool) -> bool {
-    close_to_tray_snapshot && tray_exists
+fn should_hide_to_tray(close_to_tray: bool, tray_available: bool) -> bool {
+    close_to_tray && tray_available
 }
 
 fn request_shutdown(state: &Arc<Mutex<AppState>>) {
@@ -662,7 +711,7 @@ fn request_delete_rule(window: &MainWindow, state: &Arc<Mutex<AppState>>, id: St
         Err(_) => return set_notice(window, state, "程序状态暂时不可用".to_owned()),
     }
     window.set_delete_confirm_title("删除规则".into());
-    window.set_delete_confirm_message("确认删除这条转发规则吗？".into());
+    window.set_delete_confirm_message("删除后将停止转发并移除配置，无法撤销。".into());
     window.set_delete_confirm_visible(true);
 }
 
@@ -691,13 +740,13 @@ fn request_delete_selected(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
     }
     window.set_delete_confirm_title(
         if count == 1 {
-            "删除规则"
+            "删除规则".to_owned()
         } else {
-            "批量删除规则"
+            format!("删除 {count} 条规则")
         }
         .into(),
     );
-    window.set_delete_confirm_message(format!("确认删除选中的 {count} 条转发规则吗？").into());
+    window.set_delete_confirm_message("删除后将停止转发并移除配置，无法撤销。".into());
     window.set_delete_confirm_visible(true);
 }
 
@@ -1500,7 +1549,7 @@ mod tests {
     use tcp_forwarder::core::RuleStatus;
 
     #[test]
-    fn close_request_hides_only_when_snapshot_and_tray_are_available() {
+    fn close_request_hides_only_when_setting_enabled_and_tray_available() {
         assert!(!should_hide_to_tray(false, true));
         assert!(!should_hide_to_tray(true, false));
         assert!(should_hide_to_tray(true, true));
