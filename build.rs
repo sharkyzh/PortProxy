@@ -1,4 +1,5 @@
 fn main() {
+    println!("cargo:rerun-if-changed=Cargo.toml");
     println!("cargo:rerun-if-changed=assets/tcp-forwarder.ico");
     println!("cargo:rerun-if-changed=assets/tray-icon.png");
     println!("cargo:rerun-if-changed=ui/components.slint");
@@ -11,9 +12,8 @@ fn main() {
     {
         let mut resource = winresource::WindowsResource::new();
         resource.set_icon("assets/tcp-forwarder.ico");
-        resource.set("ProductName", "TCP Forwarder");
-        resource.set("FileDescription", "TCP Forwarder");
-        resource.set("OriginalFilename", "tcp-forwarder.exe");
+        resource.set("FileDescription", env!("CARGO_PKG_DESCRIPTION"));
+        resource.set("Authors", env!("CARGO_PKG_AUTHORS"));
         resource
             .compile()
             .expect("failed to embed Windows application resources");

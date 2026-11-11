@@ -1,10 +1,17 @@
 [package]
 name = "tcp-forwarder"
 version = "0.1.0"
+authors = ["sharkyzh"]
 edition = "2021"
-description = "A lightweight Windows LAN TCP port forwarder"
+description = "A lightweight Windows LAN TCP port forwarder build by rust and slint"
 license = "MIT"
 build = "build.rs"
+
+[package.metadata.winresource]
+ProductName = "TCP Forwarder"
+CompanyName = "sharkyzh"
+LegalCopyright = "Copyright © 2026 sharkyzh"
+OriginalFilename = "tcp-forwarder.exe"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

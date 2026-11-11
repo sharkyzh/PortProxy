@@ -41,6 +41,19 @@ cargo build --release --target x86_64-pc-windows-msvc
 
 发布目标为 `x86_64-pc-windows-msvc`。第一版不包含 UDP、反向隧道、TLS/认证、透明代理、UPnP 或 Windows Service。
 
+### 版本与作者信息
+
+软件信息统一在 `Cargo.toml` 中配置，修改后重新构建或打包即可生效：
+
+- `[package].version`：EXE 文件版本、产品版本、ZIP 文件名及构建清单版本；
+- `[package].authors`：作者列表，写入 EXE 的 `Authors` 资源字段及构建清单；
+- `[package].description`：EXE 文件描述及构建清单描述；
+- `[package.metadata.winresource]`：`ProductName` 为产品名称，`CompanyName` 为公司或组织，`LegalCopyright` 为版权，`OriginalFilename` 为原始文件名。
+
+Windows 文件属性的“详细信息”可查看版本、描述、产品名称、公司和版权；自定义 `Authors` 字段不一定在该界面显示。作者与公司可分别配置。
+
+打包脚本通过 `cargo metadata --no-deps --offline` 读取当前项目的信息，不再支持 `-Version` 参数或向导中的版本覆盖。请直接修改 `[package].version`，避免包名、清单与 EXE 版本不一致。
+
 ## 开发启动
 
 根目录的 `dev.cmd` / `dev.ps1` 提供交互式开发启动入口：

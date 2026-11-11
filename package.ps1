@@ -7,7 +7,7 @@
     本脚本为团队提供统一、可重复的 Windows 打包流程：
       1. 选择打包环境（开发 / 测试 / 生产）；
       2. 选择需要打包的附加产物（配置、文档、日志目录），主程序始终打包；
-      3. 调整目标平台、输出目录、版本号、测试、压缩等参数；
+      3. 调整目标平台、输出目录、测试、压缩等参数；版本与作者信息统一读取 Cargo.toml；
       4. 展示配置摘要并确认；
       5. 依次执行环境检查、测试、构建、整理产物、压缩归档，并给出结果摘要。
 
@@ -30,9 +30,6 @@
 
 .PARAMETER OutputRoot
     输出根目录，默认 dist。实际输出到 <OutputRoot>\<Environment>。
-
-.PARAMETER Version
-    包名与清单中使用的版本标签，默认读取 Cargo.toml，不会修改 Cargo.toml。
 
 .PARAMETER Clean
     构建前执行 cargo clean（会显著增加构建时间）。
@@ -75,8 +72,6 @@ param(
     [string]$Target,
 
     [string]$OutputRoot,
-
-    [string]$Version,
 
     [switch]$Clean,
 
@@ -188,7 +183,6 @@ $config = @{
     Artifacts   = @($script:DefaultArtifacts)
     Target      = 'x86_64-pc-windows-msvc'
     OutputRoot  = 'dist'
-    Version     = ''
     Clean       = $false
     RunTests    = $true
     Zip         = $true
@@ -211,9 +205,6 @@ if ($PSBoundParameters.ContainsKey('Target')) {
 }
 if ($PSBoundParameters.ContainsKey('OutputRoot')) {
     $config.OutputRoot = $OutputRoot
-}
-if ($PSBoundParameters.ContainsKey('Version')) {
-    $config.Version = $Version
 }
 if ($Clean) {
     $config.Clean = $true
@@ -506,7 +497,7 @@ function Read-ArtifactSelection {
 function Read-AdvancedSettings {
     param($Config)
 
-    if (-not (Read-YesNo -Prompt '是否调整高级参数（目标平台、输出目录、版本号、清理、测试、压缩）?' -Default $false)) {
+    if (-not (Read-YesNo -Prompt '是否调整高级参数（目标平台、输出目录、清理、测试、压缩）?' -Default $false)) {
         return
     }
 
@@ -549,17 +540,6 @@ function Read-AdvancedSettings {
             return $null
         }
 
-    $Config.Version = Read-TextInput `
-        -Prompt '版本标签（留空则读取 Cargo.toml，仅影响包名与清单）' `
-        -Default $Config.Version `
-        -Validate {
-            param($value)
-            if ($value -and $value -notmatch '^[0-9A-Za-z][0-9A-Za-z._-]*$') {
-                return '版本标签需以字母或数字开头，只能包含字母、数字、点、下划线和连字符。'
-            }
-            return $null
-        }
-
     $Config.Clean = Read-YesNo -Prompt '构建前清理 Cargo 缓存（cargo clean，耗时更长）?' -Default $Config.Clean
     $Config.RunTests = Read-YesNo -Prompt '运行测试（cargo test）?' -Default $Config.RunTests
     $Config.Zip = Read-YesNo -Prompt '生成 ZIP 压缩包与 SHA256?' -Default $Config.Zip
@@ -569,25 +549,29 @@ function Read-AdvancedSettings {
 # ===========================================================================
 # 配置展示与确认
 # ===========================================================================
-function Get-CrateVersion {
+function Get-CrateMetadata {
     $tomlPath = [IO.Path]::Combine($script:ProjectRoot, 'Cargo.toml')
-    if (-not (Test-Path -LiteralPath $tomlPath)) {
-        return '0.0.0'
+    $json = & cargo metadata --no-deps --offline --format-version 1 --manifest-path $tomlPath
+    if ($LASTEXITCODE -ne 0) {
+        throw [PackageError]::new(
+            '读取 Cargo.toml 软件信息失败。',
+            @('检查 Cargo.toml 的语法以及 [package] 中的 version、authors、description 配置。'),
+            2
+        )
     }
-    $text = Get-Content -LiteralPath $tomlPath -Raw
-    $match = [regex]::Match($text, '(?ms)^\s*\[package\].*?^\s*version\s*=\s*"([^"]+)"')
-    if ($match.Success) {
-        return $match.Groups[1].Value
-    }
-    return '0.0.0'
-}
 
-function Get-PackageVersion {
-    param($Config)
-    if (-not [string]::IsNullOrWhiteSpace($Config.Version)) {
-        return $Config.Version
+    $metadata = ($json -join [Environment]::NewLine) | ConvertFrom-Json
+    $crate = @($metadata.packages | Where-Object {
+        [IO.Path]::GetFullPath($_.manifest_path) -eq $tomlPath
+    })
+    if ($crate.Count -ne 1) {
+        throw [PackageError]::new(
+            'Cargo 元数据中未找到当前项目。',
+            @('确认项目根目录的 Cargo.toml 包含 [package] 配置。'),
+            2
+        )
     }
-    return Get-CrateVersion
+    return $crate[0]
 }
 
 function Resolve-OutputRoot {
@@ -653,13 +637,6 @@ function Assert-Configuration {
             2
         )
     }
-    if (-not [string]::IsNullOrWhiteSpace($Config.Version) -and $Config.Version -notmatch '^[0-9A-Za-z][0-9A-Za-z._-]*$') {
-        throw [PackageError]::new(
-            ("版本标签格式无效：{0}" -f $Config.Version),
-            @('版本标签需以字母或数字开头，只能包含字母、数字、点、下划线和连字符。'),
-            2
-        )
-    }
     if (-not ($Config.Artifacts -contains 'exe')) {
         throw [PackageError]::new(
             '打包产物必须包含主程序 tcp-forwarder.exe。',
@@ -676,7 +653,8 @@ function Show-Configuration {
     Assert-Configuration -Config $Config
 
     $preset = $script:EnvironmentPresets[$Config.Environment]
-    $version = Get-PackageVersion $Config
+    $crateMetadata = Get-CrateMetadata
+    $version = $crateMetadata.version
     $outputRoot = Resolve-OutputRoot $Config.OutputRoot
     $environmentDirectory = [IO.Path]::Combine($outputRoot, $Config.Environment)
     $targetText = if ([string]::IsNullOrWhiteSpace($Config.Target)) { '本机默认目标' } else { $Config.Target }
@@ -692,7 +670,8 @@ function Show-Configuration {
     Write-Host ("    运行测试    : {0}" -f (& $yesNo $Config.RunTests))
     Write-Host ("    清理缓存    : {0}" -f (& $yesNo $Config.Clean))
     Write-Host ("    压缩归档    : {0}" -f (& $yesNo $Config.Zip))
-    Write-Host ("    版本标签    : {0}" -f $version)
+    Write-Host ("    软件版本    : {0}（Cargo.toml）" -f $version)
+    Write-Host ("    作者        : {0}" -f ($crateMetadata.authors -join '、'))
     Write-Host ("    输出目录    : {0}" -f $environmentDirectory)
     Write-Host ("    产物        : {0}" -f ((Get-ArtifactLabels $Config.Artifacts) -join '、'))
 }
@@ -1103,7 +1082,7 @@ function New-StagePackage {
         [string]$BuildDirectory,
         [string]$StageDirectory,
         [string]$EnvironmentDirectory,
-        [string]$PackageVersion,
+        $CrateMetadata,
         [string]$PackageFileName
     )
 
@@ -1187,7 +1166,9 @@ function New-StagePackage {
     $git = Get-GitInfo
     $buildInfo = [ordered]@{
         product      = $script:ProductName
-        version      = $PackageVersion
+        version      = $CrateMetadata.version
+        authors      = @($CrateMetadata.authors)
+        description  = $CrateMetadata.description
         environment  = $Config.Environment
         buildProfile = $script:EnvironmentPresets[$Config.Environment]['BuildProfile']
         target       = if ([string]::IsNullOrWhiteSpace($Config.Target)) { 'host-default' } else { $Config.Target }
@@ -1376,7 +1357,8 @@ function Invoke-PackageBuild {
     $outputRoot = Resolve-OutputRoot $Config.OutputRoot
     $environmentDirectory = [IO.Path]::Combine($outputRoot, $Config.Environment)
     $stageDirectory = [IO.Path]::Combine($environmentDirectory, 'tcp-forwarder-windows-x64')
-    $packageVersion = Get-PackageVersion $Config
+    $crateMetadata = Get-CrateMetadata
+    $packageVersion = $crateMetadata.version
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     $zipBaseName = '{0}-{1}-{2}' -f 'tcp-forwarder-windows-x64', $packageVersion, $stamp
     $zipPath = [IO.Path]::Combine($environmentDirectory, $zipBaseName + '.zip')
@@ -1474,7 +1456,7 @@ function Invoke-PackageBuild {
         -BuildDirectory $buildDirectory `
         -StageDirectory $stageDirectory `
         -EnvironmentDirectory $environmentDirectory `
-        -PackageVersion $packageVersion `
+        -CrateMetadata $crateMetadata `
         -PackageFileName $(if ($Config.Zip) { $zipBaseName + '.zip' } else { $null })
 
     Write-Phase -Index 5 -Total 5 -Title '生成压缩包'
