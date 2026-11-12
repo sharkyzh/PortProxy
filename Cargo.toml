@@ -1,9 +1,9 @@
 [package]
 name = "tcp-forwarder"
-version = "0.1.0"
+version = "0.0.1"
 authors = ["sharkyzh"]
 edition = "2021"
-description = "A lightweight Windows LAN TCP port forwarder build by rust and slint"
+description = "轻量级Windows局域网TCP端口转发"
 license = "MIT"
 build = "build.rs"
 
@@ -14,6 +14,7 @@ LegalCopyright = "Copyright © 2026 sharkyzh"
 OriginalFilename = "tcp-forwarder.exe"
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 slint = { version = "1.18", features = ["raw-window-handle-06"] }

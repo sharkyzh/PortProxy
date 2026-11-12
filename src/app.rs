@@ -76,6 +76,12 @@ struct AppState {
 }
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    slint::BackendSelector::new()
+        .backend_name("winit".into())
+        .renderer_name("software".into())
+        .select()?;
+
     let (manager, event_rx) = spawn_manager();
     let (store, mut config, mut notice) = load_configuration();
     let (logger, logger_error) = match store.as_ref() {
@@ -176,6 +182,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     refresh_rules(&window, &state);
     install_callbacks(&window, &state, &tray_slot);
     install_close_behavior(&window, &state);
+    install_window_restore_redraw(&window);
 
     spawn_manager_event_pump(window.as_weak(), state.clone(), event_rx);
     let startup_tray = tray_slot.borrow_mut().take();
@@ -509,6 +516,11 @@ fn save_close_to_tray(
 }
 
 fn install_close_behavior(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
+    let state_ref = state.clone();
+    window.on_confirm_exit(move || {
+        request_shutdown(&state_ref);
+    });
+
     let weak = window.as_weak();
     let state_ref = state.clone();
     window.window().on_close_requested(move || {
@@ -516,9 +528,11 @@ fn install_close_behavior(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
             .lock()
             .map(|state| should_hide_to_tray(state.config.close_to_tray, state.tray_available))
             .unwrap_or(false);
-        if should_hide {
-            if let Some(window) = weak.upgrade() {
+        if let Some(window) = weak.upgrade() {
+            if should_hide {
                 window.hide().ok();
+            } else {
+                request_exit(&window, &state_ref);
             }
             slint::CloseRequestResponse::KeepWindowShown
         } else {
@@ -530,6 +544,24 @@ fn install_close_behavior(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
 
 fn should_hide_to_tray(close_to_tray: bool, tray_available: bool) -> bool {
     close_to_tray && tray_available
+}
+
+fn request_exit(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
+    let needs_confirmation = state
+        .lock()
+        .map(|state| {
+            state
+                .stats
+                .values()
+                .any(|stats| is_active_status(&stats.status))
+        })
+        .unwrap_or(false);
+    if needs_confirmation {
+        window.set_exit_confirm_visible(true);
+        show_main_window(window);
+    } else {
+        request_shutdown(state);
+    }
 }
 
 fn request_shutdown(state: &Arc<Mutex<AppState>>) {
@@ -1069,10 +1101,48 @@ fn install_tray_callbacks(tray: &TrayMenu, window: &MainWindow, state: &Arc<Mute
         }
     });
 
+    let weak = window.as_weak();
     let state_ref = state.clone();
     tray.on_exit_requested(move || {
-        request_shutdown(&state_ref);
+        if let Some(window) = weak.upgrade() {
+            request_exit(&window, &state_ref);
+        }
     });
+}
+
+fn install_window_restore_redraw(window: &MainWindow) {
+    let weak = window.as_weak();
+    window.on_window_restored(move || {
+        let weak = weak.clone();
+        // 等原生恢复事件完成，使用最终窗口尺寸标记重绘区域。
+        slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+            if let Some(window) = weak.upgrade() {
+                if window.window().is_visible() && !window.window().is_minimized() {
+                    request_full_window_redraw(window.window());
+                }
+            }
+        });
+    });
+}
+
+fn request_full_window_redraw(window: &slint::Window) {
+    // Slint 1.18.1 的公开 request_redraw 不会使局部渲染缓存失效。
+    // 将内部接口限制在此处；升级锁定的 Slint 版本时需验证像素回归测试。
+    use slint::private_unstable_api::re_exports::{LogicalPoint, LogicalRect, WindowInner};
+
+    let size = window.size().to_logical(window.scale_factor());
+    if size.width <= 0.0 || size.height <= 0.0 {
+        return;
+    }
+    let region = LogicalRect::from_points([
+        LogicalPoint::zero(),
+        LogicalPoint::new(size.width, size.height),
+    ]);
+    WindowInner::from_pub(window)
+        .window_adapter()
+        .renderer()
+        .mark_dirty_region(region.into());
+    window.request_redraw();
 }
 
 fn show_main_window(window: &MainWindow) {
@@ -1583,5 +1653,169 @@ mod tests {
             "rule",
             &RuleStatus::Error
         ));
+    }
+
+    #[test]
+    fn exit_confirmation_preserves_forwarding_until_confirmed() {
+        use super::*;
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        use slint::platform::{Platform, WindowAdapter};
+
+        struct TestPlatform;
+        impl Platform for TestPlatform {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+                Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+            }
+        }
+
+        // 只模拟 UI 状态，不启动监听、不读取或写入用户配置。
+        fn test_state() -> Arc<Mutex<AppState>> {
+            let (manager, _events) = spawn_manager();
+            Arc::new(Mutex::new(AppState {
+                manager,
+                config: AppConfig::default(),
+                store: None,
+                stats: HashMap::new(),
+                editing_id: None,
+                logger: None,
+                notice: String::new(),
+                notice_warning: false,
+                recent_logs: Vec::new(),
+                search_query: String::new(),
+                filter_mode: "all".to_owned(),
+                selected_ids: HashSet::new(),
+                pending_delete_ids: Vec::new(),
+                tray_available: false,
+                reported_failures: HashSet::new(),
+                shutdown_started: false,
+            }))
+        }
+
+        slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
+        let window = MainWindow::new().unwrap();
+        let state = test_state();
+        install_close_behavior(&window, &state);
+        for status in [
+            RuleStatus::Starting,
+            RuleStatus::Running,
+            RuleStatus::Stopping,
+        ] {
+            state.lock().unwrap().stats.insert(
+                "active".into(),
+                RuleStats {
+                    status,
+                    ..RuleStats::default()
+                },
+            );
+            window.hide().unwrap();
+            request_exit(&window, &state);
+            assert!(window.get_exit_confirm_visible());
+            assert!(window.window().is_visible(), "托盘退出应恢复主窗口显示提示");
+            assert!(!state.lock().unwrap().shutdown_started);
+            window.invoke_cancel_exit();
+            assert!(!window.get_exit_confirm_visible());
+            assert!(
+                !state.lock().unwrap().shutdown_started,
+                "取消退出不得停止转发"
+            );
+        }
+        request_exit(&window, &state);
+        window.invoke_confirm_exit();
+        assert!(state.lock().unwrap().shutdown_started, "确认后才执行退出");
+
+        for status in [None, Some(RuleStatus::Stopped), Some(RuleStatus::Error)] {
+            let state = test_state();
+            if let Some(status) = status {
+                state.lock().unwrap().stats.insert(
+                    "inactive".into(),
+                    RuleStats {
+                        status,
+                        ..RuleStats::default()
+                    },
+                );
+            }
+            window.set_exit_confirm_visible(false);
+            request_exit(&window, &state);
+            assert!(!window.get_exit_confirm_visible());
+            assert!(
+                state.lock().unwrap().shutdown_started,
+                "没有已启动的转发时直接退出"
+            );
+        }
+    }
+
+    #[test]
+    fn restoring_minimized_window_repaints_lost_surface_at_multiple_scales() {
+        use slint::platform::software_renderer::{
+            MinimalSoftwareWindow, RepaintBufferType, Rgb565Pixel,
+        };
+        use slint::platform::{Platform, WindowAdapter, WindowEvent};
+        use slint::ComponentHandle;
+        use std::rc::Rc;
+
+        struct TestPlatform(Rc<MinimalSoftwareWindow>);
+        impl Platform for TestPlatform {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+
+        let surface = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
+        slint::platform::set_platform(Box::new(TestPlatform(surface.clone()))).unwrap();
+        let ui = super::MainWindow::new().unwrap();
+        super::install_window_restore_redraw(&ui);
+        ui.set_traffic_up("53 B".into());
+        ui.set_traffic_down("2.4 GB".into());
+        ui.show().unwrap();
+
+        for scale_factor in [1.0, 1.5, 2.0] {
+            ui.window()
+                .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+            surface.set_size(slint::LogicalSize::new(900.0, 630.0));
+            let size = ui.window().size();
+            let stride = size.width as usize;
+            let mut pixels = vec![Rgb565Pixel(0); stride * size.height as usize];
+            ui.window().request_redraw();
+            surface.draw_if_needed(|renderer| {
+                // 新尺寸使用全帧绘制建立独立基准，随后恢复局部渲染。
+                renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
+                renderer.render(&mut pixels, stride);
+                renderer.set_repaint_buffer_type(RepaintBufferType::ReusedBuffer);
+            });
+            let expected = pixels.clone();
+
+            for _ in 0..2 {
+                ui.window().set_minimized(true);
+                slint::platform::update_timers_and_animations();
+                // 最小化期间仍可能绘制，先让渲染缓存保持有效，再模拟底层画布丢失。
+                ui.window().request_redraw();
+                surface.draw_if_needed(|renderer| {
+                    renderer.render(&mut pixels, stride);
+                });
+                pixels.fill(Rgb565Pixel(0xf81f));
+
+                // 对照：普通重绘请求不足以恢复已丢失的静态内容。
+                ui.window().request_redraw();
+                surface.draw_if_needed(|renderer| {
+                    renderer.render(&mut pixels, stride);
+                });
+                assert!(pixels.iter().zip(&expected).any(|(a, b)| a.0 != b.0));
+
+                ui.window().set_minimized(false);
+                // 处理 Slint 的 changed 回调及其延迟的首帧重绘。
+                slint::platform::update_timers_and_animations();
+                slint::platform::update_timers_and_animations();
+                let mut drawn = false;
+                surface.draw_if_needed(|renderer| {
+                    drawn = true;
+                    renderer.render(&mut pixels, stride);
+                });
+                assert!(drawn, "恢复窗口后必须安排重绘");
+                assert!(
+                    pixels.iter().zip(&expected).all(|(a, b)| a.0 == b.0),
+                    "恢复后的完整画面必须与原画面一致，缩放比例 {scale_factor}"
+                );
+            }
+        }
     }
 }

@@ -67,6 +67,7 @@ export component MainWindow inherits Window {
     in-out property <string> dialog-title;
     in-out property <bool> dialog-visible;
     in-out property <[string]> listen-addresses;
+    in-out property <bool> exit-confirm-visible: false;
     in-out property <bool> delete-confirm-visible: false;
     in-out property <string> delete-confirm-title;
     in-out property <string> delete-confirm-message;
@@ -87,6 +88,9 @@ export component MainWindow inherits Window {
     callback request-delete-selected;
     callback confirm-delete;
     callback cancel-delete;
+    callback confirm-exit;
+    callback cancel-exit;
+    cancel-exit => { root.exit-confirm-visible = false; }
     callback toggle-rule-selection(string);
     callback toggle-select-all-visible;
     callback batch-mode-changed;
@@ -100,6 +104,13 @@ export component MainWindow inherits Window {
     callback filters-changed;
     callback clear-filters;
     callback save-close-to-tray;
+    callback window-restored;
+
+    changed minimized => {
+        if (!root.minimized) {
+            root.window-restored();
+        }
+    }
 
     property <length> menu-anchor-bottom: 157px + (root.menu-index * 54px) + root.table-scroll-y;
     property <length> menu-y: root.menu-anchor-bottom + 70px > root.height - 8px
@@ -109,6 +120,10 @@ export component MainWindow inherits Window {
     FocusScope {
         key-pressed(event) => {
             if (event.text == Key.Escape) {
+                if (root.exit-confirm-visible) {
+                    root.cancel-exit();
+                    return accept;
+                }
                 if (root.delete-confirm-visible) {
                     root.cancel-delete();
                     return accept;
@@ -989,8 +1004,8 @@ export component MainWindow inherits Window {
             }
         }
 
-        // ---------- delete confirmation ----------
-        if root.delete-confirm-visible : Rectangle {
+        // ---------- confirmation ----------
+        if root.delete-confirm-visible || root.exit-confirm-visible : Rectangle {
             x: 0px;
             y: 0px;
             width: 100%;
@@ -998,7 +1013,10 @@ export component MainWindow inherits Window {
             background: #0f172a75;
 
             TouchArea {
-                clicked => { root.cancel-delete(); }
+                clicked => {
+                    if (root.exit-confirm-visible) { root.cancel-exit(); }
+                    else { root.cancel-delete(); }
+                }
             }
 
             Rectangle {
@@ -1024,13 +1042,15 @@ export component MainWindow inherits Window {
                     spacing: 6px;
 
                     Text {
-                        text: root.delete-confirm-title;
+                        text: root.exit-confirm-visible ? "确认退出" : root.delete-confirm-title;
                         color: #0f172a;
                         font-size: 16px;
                         font-weight: 600;
                     }
                     Text {
-                        text: root.delete-confirm-message;
+                        text: root.exit-confirm-visible
+                            ? "当前仍有已启动的端口转发。\n退出将停止所有转发并断开连接，确定退出吗？"
+                            : root.delete-confirm-message;
                         color: #475569;
                         font-size: 13px;
                     }
@@ -1046,12 +1066,18 @@ export component MainWindow inherits Window {
 
                         AppButton {
                             label: "取消";
-                            clicked => { root.cancel-delete(); }
+                            clicked => {
+                                if (root.exit-confirm-visible) { root.cancel-exit(); }
+                                else { root.cancel-delete(); }
+                            }
                         }
                         AppButton {
-                            label: "删除";
+                            label: root.exit-confirm-visible ? "退出" : "删除";
                             danger: true;
-                            clicked => { root.confirm-delete(); }
+                            clicked => {
+                                if (root.exit-confirm-visible) { root.confirm-exit(); }
+                                else { root.confirm-delete(); }
+                            }
                         }
                     }
                 }
