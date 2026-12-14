@@ -1,3 +1,20 @@
+export component KeyTarget inherits FocusScope {
+    callback activate;
+    focus-on-click: false;
+    key-pressed(event) => {
+        if (event.text == Key.Space || event.text == Key.Return) {
+            if (!event.repeat) { root.activate(); }
+            return accept;
+        }
+        return reject;
+    }
+    if self.has-focus : Rectangle {
+        border-width: 2px;
+        border-radius: 5px;
+        border-color: #2563eb;
+    }
+}
+
 export component AppButton inherits Rectangle {
     in property <string> label;
     in property <string> icon;
@@ -9,12 +26,12 @@ export component AppButton inherits Rectangle {
     property <color> fg: !root.enabled ? #94a3b8 : root.primary ? #ffffff : root.danger ? #b91c1c : #334155;
     property <color> base-bg: root.primary ? #2563eb : #ffffff;
 
-    height: 30px;
-    width: max(48px, label-text.preferred-width + (icon == "" ? 24px : 43px));
+    height: 32px;
+    width: max(48px, label-text.preferred-width + (icon == "" ? 20px : 37px));
     horizontal-stretch: 0;
     border-width: 1px;
     border-color: root.primary ? #2563eb : root.danger && touch.has-hover ? #fecaca : #cbd5e1;
-    border-radius: 7px;
+    border-radius: 6px;
     background: root.base-bg;
     opacity: root.enabled ? 1 : 0.6;
 
@@ -31,8 +48,8 @@ export component AppButton inherits Rectangle {
 
     HorizontalLayout {
         cross-axis-alignment: center;
-        padding-left: 12px;
-        padding-right: 12px;
+        padding-left: 10px;
+        padding-right: 10px;
         spacing: 6px;
 
         if root.icon == "plus" : Path {
@@ -68,6 +85,16 @@ export component AppButton inherits Rectangle {
         enabled: root.enabled;
         clicked => { root.clicked(); }
     }
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { touch.clicked(); } }
+    keys := KeyTarget {
+        enabled: root.enabled;
+        activate => { touch.clicked(); }
+    }
+    forward-focus: keys;
 }
 
 export component MiniButton inherits Rectangle {
@@ -108,7 +135,7 @@ export component MiniButton inherits Rectangle {
         height: 100%;
         text: root.label;
         color: root.fg;
-        font-size: 11.5px;
+        font-size: 12px;
         font-weight: 500;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -118,9 +145,21 @@ export component MiniButton inherits Rectangle {
         enabled: root.enabled;
         clicked => { root.clicked(); }
     }
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { touch.clicked(); } }
+    keys := KeyTarget {
+        enabled: root.enabled;
+        activate => { touch.clicked(); }
+    }
+    forward-focus: keys;
 }
 
 export component IconButton inherits Rectangle {
+    in property <string> description: root.glyph == "more" ? "更多操作" : "关闭";
+    Tooltip { text: @markdown("\{root.description}"); }
     in property <string> glyph: "⋯";
     in property <length> size: 26px;
     in property <length> glyph-size: 15px;
@@ -189,6 +228,16 @@ export component IconButton inherits Rectangle {
         enabled: root.enabled;
         clicked => { root.clicked(); }
     }
+
+    accessible-role: button;
+    accessible-label: root.description;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { touch.clicked(); } }
+    keys := KeyTarget {
+        enabled: root.enabled;
+        activate => { touch.clicked(); }
+    }
+    forward-focus: keys;
 }
 
 export component LinkButton inherits Rectangle {
@@ -209,7 +258,7 @@ export component LinkButton inherits Rectangle {
         height: 100%;
         text: root.label;
         color: root.enabled ? #3b6fd4 : #94a3b8;
-        font-size: 11px;
+        font-size: 12px;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -218,6 +267,16 @@ export component LinkButton inherits Rectangle {
         enabled: root.enabled;
         clicked => { root.clicked(); }
     }
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { touch.clicked(); } }
+    keys := KeyTarget {
+        enabled: root.enabled;
+        activate => { touch.clicked(); }
+    }
+    forward-focus: keys;
 }
 
 export component FilterChip inherits Rectangle {
@@ -227,7 +286,7 @@ export component FilterChip inherits Rectangle {
     callback clicked;
 
     height: 26px;
-    width: max(48px, label-text.preferred-width + badge.width + 23px);
+    width: max(48px, label-text.preferred-width + badge.width + 19px);
     horizontal-stretch: 0;
     border-radius: 5px;
     background: root.active ? #ffffff : transparent;
@@ -238,14 +297,14 @@ export component FilterChip inherits Rectangle {
 
     HorizontalLayout {
         cross-axis-alignment: center;
-        padding-left: 9px;
-        padding-right: 9px;
+        padding-left: 7px;
+        padding-right: 7px;
         spacing: 5px;
 
         label-text := Text {
             text: root.label;
             color: root.active ? #0f172a : #52627a;
-            font-size: 11.5px;
+            font-size: 12px;
             font-weight: root.active ? 600 : 500;
             vertical-alignment: center;
         }
@@ -253,7 +312,7 @@ export component FilterChip inherits Rectangle {
         badge := Rectangle {
             width: max(16px, count-label.preferred-width + 8px);
             height: 14px;
-            border-radius: 7px;
+            border-radius: 6px;
             background: root.active ? #dbeafe : #cbd5e1;
 
             count-label := Text {
@@ -261,7 +320,7 @@ export component FilterChip inherits Rectangle {
                 height: 100%;
                 text: root.count;
                 color: root.active ? #1d4ed8 : #465468;
-                font-size: 10px;
+                font-size: 11px;
                 font-weight: 600;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -269,15 +328,27 @@ export component FilterChip inherits Rectangle {
         }
     }
 
-    TouchArea {
+    touch := TouchArea {
         clicked => { root.clicked(); }
     }
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: true;
+    accessible-action-default => { touch.clicked(); }
+    keys := KeyTarget {
+        enabled: true;
+        activate => { touch.clicked(); }
+    }
+    forward-focus: keys;
 }
 
 export component TextField inherits Rectangle {
     in-out property <string> text;
     in property <string> placeholder;
     in property <InputType> input-type: InputType.text;
+    in property <bool> invalid;
+    in property <string> field-label;
     in property <bool> read-only: false;
     callback edited;
     callback accepted;
@@ -285,8 +356,8 @@ export component TextField inherits Rectangle {
     height: 32px;
     background: root.read-only ? #f8fafc : #ffffff;
     border-width: 1px;
-    border-color: input.has-focus ? #60a5fa : #cbd5e1;
-    border-radius: 7px;
+    border-color: root.invalid ? #dc2626 : input.has-focus ? #60a5fa : #cbd5e1;
+    border-radius: 6px;
     clip: true;
     drop-shadow-blur: input.has-focus ? 4px : 0px;
     drop-shadow-color: #3b82f640;
@@ -297,6 +368,7 @@ export component TextField inherits Rectangle {
     public function release-focus() { input.clear-focus(); }
 
     input := TextInput {
+        accessible-label: root.field-label;
         x: 10px;
         y: 0px;
         width: parent.width - 20px;
@@ -319,7 +391,7 @@ export component TextField inherits Rectangle {
         y: 0px;
         width: parent.width - 22px;
         height: 100%;
-        color: #a3afbf;
+        color: #718096;
         font-size: 12.5px;
         vertical-alignment: center;
         overflow: elide;
@@ -332,27 +404,30 @@ export component StatusBadge inherits Rectangle {
 
     property <color> fg: root.kind == "running" ? #15803d
         : root.kind == "error" ? #b91c1c
-        : root.kind == "starting" || root.kind == "stopping" ? #b45309
+        : root.kind == "starting" ? #1d4ed8
+        : root.kind == "stopping" ? #b45309
         : #64748b;
     property <color> fill: root.kind == "running" ? #dcfce7
         : root.kind == "error" ? #fee2e2
-        : root.kind == "starting" || root.kind == "stopping" ? #fef3c7
+        : root.kind == "starting" ? #dbeafe
+        : root.kind == "stopping" ? #fef3c7
         : #f1f5f9;
     property <color> dot-color: root.kind == "running" ? #22c55e
         : root.kind == "error" ? #ef4444
-        : root.kind == "starting" || root.kind == "stopping" ? #f59e0b
+        : root.kind == "starting" ? #3b82f6
+        : root.kind == "stopping" ? #f59e0b
         : #94a3b8;
 
     height: 22px;
-    width: label-text.preferred-width + 34px;
+    width: label-text.preferred-width + 28px;
     horizontal-stretch: 0;
     border-radius: 11px;
     background: root.fill;
 
     HorizontalLayout {
         cross-axis-alignment: center;
-        padding-left: 9px;
-        padding-right: 9px;
+        padding-left: 8px;
+        padding-right: 8px;
         spacing: 5px;
 
         Rectangle {
@@ -365,7 +440,7 @@ export component StatusBadge inherits Rectangle {
         label-text := Text {
             text: root.label;
             color: root.fg;
-            font-size: 11px;
+            font-size: 12px;
             font-weight: 500;
             vertical-alignment: center;
         }
@@ -416,12 +491,24 @@ export component AppCheckBox inherits Rectangle {
         }
     }
 
-    TouchArea {
+    touch := TouchArea {
         clicked => {
             root.checked = !root.checked;
             root.toggled();
         }
     }
+
+    accessible-role: checkbox;
+    accessible-label: root.label;
+    accessible-enabled: true;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { touch.clicked(); }
+    keys := KeyTarget {
+        enabled: true;
+        activate => { touch.clicked(); }
+    }
+    forward-focus: keys;
 }
 
 export component MenuEntry inherits Rectangle {
@@ -449,9 +536,20 @@ export component MenuEntry inherits Rectangle {
     touch := TouchArea {
         clicked => { root.clicked(); }
     }
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: true;
+    accessible-action-default => { touch.clicked(); }
+    keys := KeyTarget {
+        enabled: true;
+        activate => { touch.clicked(); }
+    }
+    forward-focus: keys;
 }
 
 export component TableCheckBox inherits Rectangle {
+    in property <string> description;
     in property <bool> checked: false;
     in property <bool> indeterminate: false;
     callback toggled;
@@ -493,7 +591,19 @@ export component TableCheckBox inherits Rectangle {
         }
     }
 
-    TouchArea {
+    touch := TouchArea {
         clicked => { root.toggled(); }
     }
+
+    accessible-role: checkbox;
+    accessible-label: root.description;
+    accessible-enabled: true;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { touch.clicked(); }
+    keys := KeyTarget {
+        enabled: true;
+        activate => { touch.clicked(); }
+    }
+    forward-focus: keys;
 }

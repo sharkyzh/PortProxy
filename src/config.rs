@@ -97,23 +97,23 @@ impl ForwardRule {
         }
         if self.listen_port == 0 {
             return Err(ConfigError::Validation(
-                "入口端口必须在 1-65535 范围内".to_owned(),
+                "监听端口必须在 1-65535 范围内".to_owned(),
             ));
         }
         if self.target_port == 0 {
             return Err(ConfigError::Validation(
-                "服务端口必须在 1-65535 范围内".to_owned(),
+                "目标端口必须在 1-65535 范围内".to_owned(),
             ));
         }
         self.listen_socket_addr()?;
         if self.target_host.trim().is_empty() {
-            return Err(ConfigError::Validation("服务地址不能为空".to_owned()));
+            return Err(ConfigError::Validation("目标地址不能为空".to_owned()));
         }
         if self.target_host.contains('/')
             || self.target_host.contains(':') && self.target_host.parse::<IpAddr>().is_err()
         {
             return Err(ConfigError::Validation(
-                "服务地址应填写主机名或 IP 地址，不要包含端口或路径".to_owned(),
+                "目标地址应填写主机名或 IP 地址，不要包含端口或路径".to_owned(),
             ));
         }
         if self.max_connections == 0 || self.max_connections > 100_000 {
@@ -193,7 +193,7 @@ pub fn validate_rules(rules: &[ForwardRule]) -> Result<(), ConfigError> {
             let right_addr = right.listen_socket_addr()?;
             if listener_addresses_conflict(left_addr, right_addr) {
                 return Err(ConfigError::Validation(format!(
-                    "入口端口冲突: {}:{} 与 {}:{}",
+                    "监听端口冲突: {}:{} 与 {}:{}",
                     left.listen_address, left.listen_port, right.listen_address, right.listen_port
                 )));
             }

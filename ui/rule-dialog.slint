@@ -1,5 +1,15 @@
 import { ComboBox } from "std-widgets.slint";
-import { AppButton, AppCheckBox, IconButton, TextField } from "components.slint";
+import { AppButton, AppCheckBox, IconButton, KeyTarget, TextField } from "components.slint";
+
+component FieldError inherits Text {
+    in property <string> message;
+    text: root.message;
+    height: 17px;
+    font-size: 12px;
+    color: #b91c1c;
+    overflow: elide;
+    Tooltip { text: @markdown("\{root.message}"); }
+}
 
 export component RuleDialog inherits Rectangle {
     in property <bool> dialog-visible;
@@ -16,336 +26,297 @@ export component RuleDialog inherits Rectangle {
     in-out property <string> form-connect-timeout;
     in-out property <string> form-allowed-clients;
     in-out property <string> form-error;
-    callback save;
+    in-out property <string> invalid-field;
+    in property <bool> editing-running;
+    in property <bool> editing-busy;
+    in property <string> client-summary;
+    callback save(bool);
     callback cancel;
+
+    // Snapshot only values that affect live forwarding.
+    property <string> settings: root.form-listen-port + "\n" +
+        root.form-target-host + "\n" +
+        root.form-target-port + "\n" +
+        root.form-max-connections + "\n" +
+        root.form-connect-timeout + "\n" +
+        root.form-allowed-clients + "\n" +
+        root.form-listen-address;
+    property <string> original-settings;
+    property <bool> restart: root.editing-running && root.settings != root.original-settings;
+    property <bool> advanced-error: root.invalid-field == "max" || root.invalid-field == "timeout" || root.invalid-field == "clients";
+
+    function clear-error(field: string) {
+        if (root.invalid-field == field || root.invalid-field == "") {
+            root.form-error = "";
+            root.invalid-field = "";
+        }
+    }
+    function submit(start: bool) {
+        if (!root.editing-busy) { root.save(start); }
+    }
+    function toggle-advanced() {
+        if (!root.advanced-error) { root.advanced-expanded = !root.advanced-expanded; }
+    }
+    public function focus-invalid() {
+        if (root.invalid-field == "name") { name-field.grab-focus(); }
+        if (root.invalid-field == "listen") { listen-field.grab-focus(); }
+        if (root.invalid-field == "host") { host-field.grab-focus(); }
+        if (root.invalid-field == "target") { target-field.grab-focus(); }
+        if (root.invalid-field == "max") { max-field.grab-focus(); }
+        if (root.invalid-field == "timeout") { timeout-field.grab-focus(); }
+        if (root.invalid-field == "clients") { clients-field.grab-focus(); }
+    }
 
     visible: root.dialog-visible;
     background: #ffffff;
-    border-radius: 12px;
+    border-radius: 10px;
     drop-shadow-blur: 26px;
     drop-shadow-color: #0f172a61;
     drop-shadow-offset-y: 8px;
     clip: true;
-
-    animate height { duration: 160ms; easing: ease-out; }
-
     changed dialog-visible => {
         if (root.dialog-visible) {
+            root.original-settings = root.settings;
             name-field.grab-focus();
         }
     }
-
-    // Swallow clicks so they do not reach the dimmed backdrop.
     TouchArea { }
-
+    FocusScope {
+        focus-on-click: false;
+        focus-gained(reason) => {
+            if (root.editing-busy) { cancel-button.focus(); }
+            else if (root.editing-running) { save-button.focus(); }
+            else { start-button.focus(); }
+        }
+    }
     VerticalLayout {
-        // ---------- header ----------
-        Rectangle {
-            height: 64px;
-            background: transparent;
-
+        padding: 20px;
+        spacing: 8px;
+        HorizontalLayout {
+            height: 30px;
             Text {
-                x: 20px;
-                y: 18px;
                 text: root.dialog-title;
                 color: #0f172a;
                 font-size: 16px;
                 font-weight: 600;
+                vertical-alignment: center;
             }
-            Text {
-                x: 20px;
-                y: 42px;
-                width: parent.width - 72px;
-                text: root.form-error;
-                visible: root.form-error != "";
-                color: #dc2626;
-                font-size: 11.5px;
-                overflow: elide;
-            }
-            IconButton {
-                x: parent.width - 40px;
-                y: 12px;
-                glyph: "×";
-                size: 28px;
-                glyph-size: 18px;
-                clicked => { root.cancel(); }
-            }
+            close-button := IconButton { glyph: "×"; size: 28px; glyph-size: 18px; clicked => { root.cancel(); } }
         }
-
-        // ---------- body ----------
+        if root.form-error != "" && root.invalid-field == "" : FieldError { message: root.form-error; }
         VerticalLayout {
-            vertical-stretch: 1;
-            padding-left: 20px;
-            padding-right: 20px;
-            padding-top: 12px;
-            padding-bottom: 16px;
-            spacing: 12px;
-
+            spacing: 8px;
             HorizontalLayout {
                 height: 32px;
-                spacing: 12px;
-
-                Text {
-                    width: 84px;
-                    text: "名称";
-                    color: #52627a;
-                    font-size: 12px;
-                    vertical-alignment: center;
-                }
+                spacing: 10px;
+                Text { width: 84px; text: "规则名称"; color: #475569; font-size: 12.5px; vertical-alignment: center; }
                 name-field := TextField {
                     horizontal-stretch: 1;
                     text <=> root.form-name;
+                    field-label: "规则名称";
+                    invalid: root.invalid-field == "name";
                     placeholder: "例如：开发数据库";
-                    accepted => { root.save(); }
+                    edited => { root.clear-error("name"); }
+                    accepted => { root.submit(false); }
                 }
             }
-
+            if root.form-error != "" && (root.invalid-field == "name") : FieldError { message: root.form-error; }
             HorizontalLayout {
                 height: 32px;
-                spacing: 12px;
-
-                Text {
-                    width: 84px;
-                    text: "监听范围";
-                    color: #52627a;
-                    font-size: 12px;
-                    vertical-alignment: center;
-                }
+                spacing: 10px;
+                Text { width: 84px; text: "监听地址"; color: #475569; font-size: 12.5px; vertical-alignment: center; }
                 ComboBox {
                     horizontal-stretch: 1;
                     height: 32px;
                     model: root.listen-addresses;
                     current-value <=> root.form-listen-address;
+                    selected(value) => { root.clear-error("listen"); }
                 }
-                TextField {
-                    width: 92px;
-                    horizontal-stretch: 0;
+                listen-field := TextField {
+                    width: 86px;
                     text <=> root.form-listen-port;
+                    field-label: "监听端口";
+                    invalid: root.invalid-field == "listen";
                     placeholder: "端口";
                     input-type: number;
-                    accepted => { root.save(); }
+                    edited => { root.clear-error("listen"); }
+                    accepted => { root.submit(false); }
                 }
             }
-
-            Rectangle {
-                height: 1px;
-                background: #f1f5f9;
-            }
-
+            if root.form-error != "" && (root.invalid-field == "listen") : FieldError { message: root.form-error; }
             HorizontalLayout {
                 height: 32px;
-                spacing: 12px;
-
-                Text {
-                    width: 84px;
-                    text: "服务地址";
-                    color: #52627a;
-                    font-size: 12px;
-                    vertical-alignment: center;
-                }
-                TextField {
+                spacing: 10px;
+                Text { width: 84px; text: "目标地址"; color: #475569; font-size: 12.5px; vertical-alignment: center; }
+                host-field := TextField {
                     horizontal-stretch: 1;
-                    height: 32px;
                     text <=> root.form-target-host;
+                    field-label: "目标地址";
+                    invalid: root.invalid-field == "host";
                     placeholder: "主机名或 IP 地址";
-                    accepted => { root.save(); }
+                    edited => { root.clear-error("host"); }
+                    accepted => { root.submit(false); }
                 }
-                TextField {
-                    width: 92px;
-                    horizontal-stretch: 0;
+                target-field := TextField {
+                    width: 86px;
                     text <=> root.form-target-port;
+                    field-label: "目标端口";
+                    invalid: root.invalid-field == "target";
                     placeholder: "端口";
                     input-type: number;
-                    accepted => { root.save(); }
+                    edited => { root.clear-error("target"); }
+                    accepted => { root.submit(false); }
                 }
             }
-
-            HorizontalLayout {
+            if root.form-error != "" && (root.invalid-field == "host" || root.invalid-field == "target") : FieldError { message: root.form-error; }
+            Rectangle {
+                height: 36px;
+                background: #eff6ff;
+                border-radius: 6px;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 0px;
+                    cross-axis-alignment: center;
+                    Text { text: root.form-listen-address; overflow: elide; color: #1e40af; font-size: 13px; }
+                    Text { text: ":" + root.form-listen-port; color: #1e40af; font-size: 13px; font-weight: 600; }
+                    Text { text: "   →   "; color: #2563eb; font-size: 16px; }
+                    Text { text: root.form-target-host; overflow: elide; color: #1e40af; font-size: 13px; }
+                    Text { text: ":" + root.form-target-port; color: #1e40af; font-size: 13px; font-weight: 600; }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Tooltip { text: @markdown("\{root.form-listen-address + ":" + root.form-listen-port + " → " + root.form-target-host + ":" + root.form-target-port}"); }
+            }
+            Text {
                 height: 18px;
+                text: root.form-listen-address == "所有网卡" && root.client-summary == "来源不限"
+                    ? "监听所有 IPv4 网卡，当前未限制客户端来源。"
+                    : "客户端访问范围：" + root.client-summary;
+                color: root.form-listen-address == "所有网卡" && root.client-summary == "来源不限" ? #92400e : #475569;
+                font-size: 12px;
+            }
+            HorizontalLayout {
+                height: 22px;
                 alignment: start;
-                cross-axis-alignment: center;
-
                 AppCheckBox {
                     checked <=> root.form-enabled;
                     label: "程序启动时自动启动此规则";
                 }
             }
-
             Rectangle {
-                height: root.advanced-expanded ? 166px : 36px;
+                height: root.advanced-expanded ? (root.advanced-error ? 190px : 165px) : 36px;
                 background: #f8fafc;
                 border-width: 1px;
                 border-color: #e2e8f0;
-                border-radius: 9px;
+                border-radius: 8px;
                 clip: true;
-
-                animate height { duration: 160ms; easing: ease-out; }
-
                 VerticalLayout {
                     Rectangle {
                         height: 36px;
-                        background: transparent;
-
                         HorizontalLayout {
                             padding-left: 12px;
                             padding-right: 12px;
-                            spacing: 7px;
-
-                            Rectangle {
-                                width: 7px;
-                                background: transparent;
-
-                                Path {
-                                    x: 0px;
-                                    y: (parent.height - self.height) / 2;
-                                    width: 7px;
-                                    height: 7px;
-                                    commands: root.advanced-expanded ? "M 0 1.5 L 7 1.5 L 3.5 6 Z" : "M 1.5 0 L 6 3.5 L 1.5 7 Z";
-                                    fill: #94a3b8;
-                                }
+                            cross-axis-alignment: center;
+                            Path {
+                                width: 8px;
+                                height: 8px;
+                                commands: root.advanced-expanded ? "M 0 1 L 8 1 L 4 6 Z" : "M 1 0 L 6 4 L 1 8 Z";
+                                fill: #64748b;
                             }
+                            Text { text: "  高级设置"; color: #334155; font-size: 12.5px; font-weight: 600; }
+                            Rectangle { horizontal-stretch: 1; }
                             Text {
-                                text: "高级设置";
+                                text: root.form-max-connections + " 个连接  ·  超时 " + (root.form-connect-timeout.to-float() / 1000) + " 秒  ·  " + root.client-summary;
                                 color: #52627a;
                                 font-size: 12px;
-                                font-weight: 600;
-                                vertical-alignment: center;
-                            }
-                            Rectangle { horizontal-stretch: 1; background: transparent; }
-                            Text {
-                                text: "超时 · 连接数 · 白名单";
-                                color: #9aa8ba;
-                                font-size: 10.5px;
-                                vertical-alignment: center;
+                                overflow: elide;
                             }
                         }
-
-                        TouchArea {
-                            clicked => { root.advanced-expanded = !root.advanced-expanded; }
-                        }
+                        TouchArea { clicked => { root.toggle-advanced(); } }
+                        KeyTarget { activate => { root.toggle-advanced(); } }
                     }
-
-                    if root.advanced-expanded : Rectangle {
-                        height: 130px;
-                        background: transparent;
-
-                        VerticalLayout {
-                            padding-left: 12px;
-                            padding-right: 12px;
-                            padding-top: 2px;
-                            padding-bottom: 12px;
+                    VerticalLayout {
+                        visible: root.advanced-expanded;
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        padding-bottom: 10px;
+                        spacing: 8px;
+                        HorizontalLayout {
+                            height: 32px;
                             spacing: 10px;
-
-                            HorizontalLayout {
-                                height: 32px;
-                                spacing: 10px;
-
-                                Text {
-                                    width: 84px;
-                                    text: "最大连接数";
-                                    color: #52627a;
-                                    font-size: 12px;
-                                    vertical-alignment: center;
-                                }
-                                TextField {
-                                    horizontal-stretch: 1;
-                                    text <=> root.form-max-connections;
-                                    input-type: number;
-                                    accepted => { root.save(); }
-                                }
-                            }
-
-                            HorizontalLayout {
-                                height: 32px;
-                                spacing: 10px;
-
-                                Text {
-                                    width: 84px;
-                                    text: "连接超时";
-                                    color: #52627a;
-                                    font-size: 12px;
-                                    vertical-alignment: center;
-                                }
-                                TextField {
-                                    horizontal-stretch: 1;
-                                    text <=> root.form-connect-timeout;
-                                    input-type: number;
-                                    accepted => { root.save(); }
-                                }
-                                Rectangle {
-                                    width: 58px;
-                                    horizontal-stretch: 0;
-                                    background: #f8fafc;
-                                    border-width: 1px;
-                                    border-color: #e2e8f0;
-                                    border-radius: 7px;
-
-                                    Text {
-                                        width: 100%;
-                                        height: 100%;
-                                        text: "ms";
-                                        color: #94a3b8;
-                                        font-size: 12px;
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
-                                    }
-                                }
-                            }
-
-                            HorizontalLayout {
-                                height: 32px;
-                                spacing: 10px;
-
-                                Text {
-                                    width: 84px;
-                                    text: "客户端白名单";
-                                    color: #52627a;
-                                    font-size: 12px;
-                                    vertical-alignment: center;
-                                }
-                                TextField {
-                                    horizontal-stretch: 1;
-                                    text <=> root.form-allowed-clients;
-                                    placeholder: "多个 IP 用逗号分隔，留空表示不限制";
-                                    accepted => { root.save(); }
-                                }
+                            Text { width: 98px; text: "最大连接数"; color: #475569; font-size: 12.5px; vertical-alignment: center; }
+                            max-field := TextField {
+                                horizontal-stretch: 1;
+                                text <=> root.form-max-connections;
+                                field-label: "最大连接数";
+                                invalid: root.invalid-field == "max";
+                                input-type: number;
+                                edited => { root.clear-error("max"); }
+                                accepted => { root.submit(false); }
                             }
                         }
+                        if root.form-error != "" && (root.invalid-field == "max") : FieldError { message: root.form-error; }
+                        HorizontalLayout {
+                            height: 32px;
+                            spacing: 10px;
+                            Text { width: 98px; text: "连接超时"; color: #475569; font-size: 12.5px; vertical-alignment: center; }
+                            timeout-field := TextField {
+                                horizontal-stretch: 1;
+                                text <=> root.form-connect-timeout;
+                                field-label: "连接超时";
+                                invalid: root.invalid-field == "timeout";
+                                input-type: number;
+                                edited => { root.clear-error("timeout"); }
+                                accepted => { root.submit(false); }
+                            }
+                            Text { text: "毫秒"; font-size: 12px; color: #64748b; vertical-alignment: center; }
+                        }
+                        if root.form-error != "" && (root.invalid-field == "timeout") : FieldError { message: root.form-error; }
+                        HorizontalLayout {
+                            height: 32px;
+                            spacing: 10px;
+                            Text { width: 98px; text: "允许的客户端 IP"; color: #475569; font-size: 12.5px; vertical-alignment: center; }
+                            clients-field := TextField {
+                                horizontal-stretch: 1;
+                                text <=> root.form-allowed-clients;
+                                field-label: "允许访问的客户端 IP";
+                                invalid: root.invalid-field == "clients";
+                                placeholder: "多个 IP 用英文逗号分隔，留空表示不限制";
+                                edited => { root.clear-error("clients"); }
+                                accepted => { root.submit(false); }
+                            }
+                        }
+                        if root.form-error != "" && (root.invalid-field == "clients") : FieldError { message: root.form-error; }
                     }
                 }
             }
         }
-
-        // ---------- footer ----------
-        Rectangle {
-            height: 59px;
-            background: #ffffff;
-
-            Rectangle {
-                width: 100%;
-                height: 1px;
-                background: #f1f5f9;
+        Rectangle { vertical-stretch: 1; }
+        Rectangle { height: 1px; background: #e2e8f0; }
+        HorizontalLayout {
+            height: 32px;
+            spacing: 8px;
+            cross-axis-alignment: center;
+            Text {
+                text: root.editing-busy ? "正在切换运行状态，请稍候" : root.restart ? "重启将断开当前连接" : "";
+                color: #b45309;
+                font-size: 12px;
+                horizontal-stretch: 1;
             }
-
-            HorizontalLayout {
-                padding-left: 20px;
-                padding-right: 20px;
-                padding-top: 12px;
-                padding-bottom: 16px;
-                spacing: 8px;
-                alignment: end;
-                cross-axis-alignment: center;
-
-                AppButton {
-                    label: "取消";
-                    clicked => { root.cancel(); }
-                }
-                AppButton {
-                    label: "保存规则";
-                    primary: true;
-                    clicked => { root.save(); }
-                }
+            cancel-button := AppButton { label: "取消"; clicked => { root.cancel(); } }
+            save-button := AppButton {
+                label: root.restart ? "保存并重启" : "保存";
+                primary: root.editing-running;
+                enabled: !root.editing-busy;
+                clicked => { root.submit(false); }
+            }
+            start-button := AppButton {
+                visible: !root.editing-running && !root.editing-busy;
+                label: "保存并启动";
+                primary: true;
+                clicked => { root.submit(true); }
             }
         }
     }
+    FocusScope { focus-on-click: false; focus-gained(reason) => { close-button.focus(); } }
 }

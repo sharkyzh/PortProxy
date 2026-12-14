@@ -166,10 +166,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     window.set_notice(notice.into());
     window.set_search_query("".into());
     window.set_filter_mode("all".into());
-    window.set_logs_expanded(false);
     window.set_advanced_expanded(false);
     window.set_menu_visible(false);
-    window.set_menu_index(0);
     window.set_menu_rule_id("".into());
     window.set_batch_mode(false);
     window.set_selected_count(0);
@@ -253,6 +251,30 @@ fn install_callbacks(
     state: &Arc<Mutex<AppState>>,
     tray_slot: &Rc<RefCell<Option<TrayMenu>>>,
 ) {
+    window.on_client_summary(|clients| {
+        let count = clients
+            .split(',')
+            .filter(|ip| !ip.trim().is_empty())
+            .count();
+        if count == 0 {
+            "来源不限".into()
+        } else {
+            format!("{count} 个允许 IP").into()
+        }
+    });
+    window.on_compact_endpoint(|endpoint, capacity| {
+        compact_endpoint(endpoint.as_str(), capacity.max(0) as usize).into()
+    });
+    let weak = window.as_weak();
+    let state_ref = state.clone();
+    window.on_log_filter_changed(move || {
+        if let Some(window) = weak.upgrade() {
+            if let Ok(state) = state_ref.lock() {
+                refresh_logs(&window, &state.recent_logs);
+            }
+        }
+    });
+
     let weak = window.as_weak();
     let state_ref = state.clone();
     window.on_new_rule(move || {
@@ -263,9 +285,17 @@ fn install_callbacks(
 
     let weak = window.as_weak();
     let state_ref = state.clone();
-    window.on_edit_rule(move |id| {
+    window.on_edit_rule(move |id, duplicate| {
         if let Some(window) = weak.upgrade() {
-            begin_edit_rule(&window, &state_ref, id.to_string());
+            begin_edit_rule(&window, &state_ref, id.to_string(), duplicate);
+        }
+    });
+
+    let weak = window.as_weak();
+    let state_ref = state.clone();
+    window.on_toggle_selected(move |start| {
+        if let Some(window) = weak.upgrade() {
+            apply_bulk(&window, &state_ref, start, true);
         }
     });
 
@@ -367,18 +397,23 @@ fn install_callbacks(
 
     let weak = window.as_weak();
     let state_ref = state.clone();
-    window.on_save_rule(move || {
+    window.on_save_rule(move |start| {
         if let Some(window) = weak.upgrade() {
-            save_rule(&window, &state_ref);
+            save_rule(&window, &state_ref, start);
         }
     });
 
     let weak = window.as_weak();
+    let state_ref = state.clone();
     window.on_cancel_rule(move || {
         if let Some(window) = weak.upgrade() {
             window.set_dialog_visible(false);
             window.set_advanced_expanded(false);
             window.set_form_error("".into());
+            window.set_invalid_field("".into());
+            if let Ok(mut state) = state_ref.lock() {
+                state.editing_id = None;
+            }
         }
     });
 
@@ -586,11 +621,13 @@ fn request_shutdown(state: &Arc<Mutex<AppState>>) {
 fn begin_new_rule(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
     if let Ok(mut state) = state.lock() {
         state.editing_id = None;
-        state.notice.clear();
     }
     set_listen_address_options(window, None);
     window.set_advanced_expanded(false);
     window.set_form_error("".into());
+    window.set_invalid_field("".into());
+    window.set_editing_running(false);
+    window.set_editing_busy(false);
     window.set_dialog_title("新增规则".into());
     window.set_form_name("".into());
     window.set_form_listen_address(ALL_INTERFACES_LABEL.into());
@@ -604,7 +641,7 @@ fn begin_new_rule(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
     window.set_dialog_visible(true);
 }
 
-fn begin_edit_rule(window: &MainWindow, state: &Arc<Mutex<AppState>>, id: String) {
+fn begin_edit_rule(window: &MainWindow, state: &Arc<Mutex<AppState>>, id: String, duplicate: bool) {
     let Some(rule) = state.lock().ok().and_then(|state| {
         state
             .config
@@ -618,44 +655,118 @@ fn begin_edit_rule(window: &MainWindow, state: &Arc<Mutex<AppState>>, id: String
     };
 
     if let Ok(mut state) = state.lock() {
-        state.editing_id = Some(rule.id.clone());
-        state.notice.clear();
+        state.editing_id = (!duplicate).then(|| rule.id.clone());
+        refresh_edit_status(window, &state);
     }
     set_listen_address_options(window, Some(&rule.listen_address));
     window.set_advanced_expanded(false);
     window.set_form_error("".into());
-    window.set_dialog_title("编辑规则".into());
-    window.set_form_name(rule.name.into());
+    window.set_invalid_field("".into());
+    window.set_dialog_title(
+        if duplicate {
+            "复制为新规则"
+        } else {
+            "编辑规则"
+        }
+        .into(),
+    );
+    window.set_form_name(
+        if duplicate {
+            format!("{} - 副本", rule.name)
+        } else {
+            rule.name
+        }
+        .into(),
+    );
     window.set_form_listen_address(display_listen_address(&rule.listen_address).into());
-    window.set_form_listen_port(rule.listen_port.to_string().into());
+    window.set_form_listen_port(
+        if duplicate {
+            String::new()
+        } else {
+            rule.listen_port.to_string()
+        }
+        .into(),
+    );
     window.set_form_target_host(rule.target_host.into());
     window.set_form_target_port(rule.target_port.to_string().into());
-    window.set_form_enabled(rule.enabled);
+    window.set_form_enabled(!duplicate && rule.enabled);
     window.set_form_max_connections(rule.max_connections.to_string().into());
     window.set_form_connect_timeout(rule.connect_timeout_ms.to_string().into());
     window.set_form_allowed_clients(rule.allowed_clients.join(", ").into());
     window.set_dialog_visible(true);
 }
 
-fn save_rule(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
-    let name = window.get_form_name().to_string();
+fn refresh_edit_status(window: &MainWindow, state: &AppState) {
+    let status = state
+        .editing_id
+        .as_ref()
+        .and_then(|id| state.stats.get(id))
+        .map(|s| &s.status);
+    window.set_editing_running(matches!(status, Some(RuleStatus::Running)));
+    window.set_editing_busy(matches!(
+        status,
+        Some(RuleStatus::Starting | RuleStatus::Stopping)
+    ));
+}
+
+fn requires_restart(old: &ForwardRule, new: &ForwardRule) -> bool {
+    old.listen_address != new.listen_address
+        || old.listen_port != new.listen_port
+        || old.target_host != new.target_host
+        || old.target_port != new.target_port
+        || old.max_connections != new.max_connections
+        || old.connect_timeout_ms != new.connect_timeout_ms
+        || old.allowed_clients != new.allowed_clients
+}
+
+fn invalid(window: &MainWindow, field: &str, message: impl Into<SharedString>) {
+    window.set_invalid_field(field.into());
+    window.set_form_error(message.into());
+    if matches!(field, "max" | "timeout" | "clients") {
+        window.set_advanced_expanded(true);
+    }
+    window.invoke_focus_invalid();
+}
+
+fn save_rule(window: &MainWindow, state: &Arc<Mutex<AppState>>, start: bool) {
+    if window.get_editing_busy() {
+        return;
+    }
+    let name = window.get_form_name().trim().to_owned();
+    if name.is_empty() {
+        return invalid(window, "name", "请输入规则名称");
+    }
+    if name.chars().count() > 100 {
+        return invalid(window, "name", "规则名称不能超过 100 个字符");
+    }
     let listen_address = actual_listen_address(window.get_form_listen_address().as_str());
-    let listen_port = match parse_u16(window.get_form_listen_port().as_str(), "入口端口") {
+    let listen_port = match parse_u16(window.get_form_listen_port().as_str(), "监听端口") {
         Ok(value) => value,
-        Err(error) => return set_form_error(window, state, error),
+        Err(error) => return invalid(window, "listen", error),
     };
-    let target_host = window.get_form_target_host().to_string();
-    let target_port = match parse_u16(window.get_form_target_port().as_str(), "服务端口") {
+    let target_host = window.get_form_target_host().trim().to_owned();
+    if target_host.is_empty()
+        || target_host.contains(char::is_whitespace)
+        || target_host.contains('/')
+        || (target_host.contains(':') && target_host.parse::<std::net::IpAddr>().is_err())
+    {
+        return invalid(
+            window,
+            "host",
+            "请输入目标主机名或 IP 地址，不含端口、空格或路径",
+        );
+    }
+    let target_port = match parse_u16(window.get_form_target_port().as_str(), "目标端口") {
         Ok(value) => value,
-        Err(error) => return set_form_error(window, state, error),
+        Err(error) => return invalid(window, "target", error),
     };
     let max_connections = match window.get_form_max_connections().parse::<u32>() {
-        Ok(value) => value,
-        Err(_) => return set_form_error(window, state, "最大连接数必须是数字".to_owned()),
+        Ok(n @ 1..=100_000) => n,
+        _ => return invalid(window, "max", "最大连接数应为 1～100000"),
     };
     let connect_timeout_ms = match window.get_form_connect_timeout().parse::<u64>() {
-        Ok(value) => value,
-        Err(_) => return set_form_error(window, state, "连接超时必须是数字".to_owned()),
+        Ok(n @ 1..=300_000) => n,
+        _ => return invalid(window, "timeout", "连接超时应为 1～300000 毫秒"),
     };
     let allowed_clients = window
         .get_form_allowed_clients()
@@ -691,17 +802,26 @@ fn save_rule(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
         connect_timeout_ms,
         allowed_clients,
     };
+    if rule.allowed_client_addresses().is_err() {
+        return invalid(
+            window,
+            "clients",
+            "请输入有效的客户端 IP，多个地址用英文逗号分隔",
+        );
+    }
+    let mut restart = false;
     if let Some(existing) = candidate
         .rules
         .iter_mut()
         .find(|existing| existing.id == id)
     {
+        restart = was_running && requires_restart(existing, &rule);
         *existing = rule.clone();
     } else {
         candidate.rules.push(rule.clone());
     }
     if let Err(error) = validate_rules(&candidate.rules) {
-        return set_form_error(window, state, error.to_string());
+        return invalid(window, "listen", error.to_string());
     }
 
     let store = match state.lock().ok().and_then(|state| state.store.clone()) {
@@ -712,23 +832,36 @@ fn save_rule(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
         return set_form_error(window, state, error.to_string());
     }
 
-    window.set_form_error("".into());
-    if let Ok(mut state) = state.lock() {
-        state.config = candidate;
-        state.stats.entry(id.clone()).or_default();
-        state.editing_id = None;
-        state.notice = "规则已保存".to_owned();
-        if was_running {
-            let _ = state.manager.stop_rule(id.clone());
-            if rule.enabled {
-                let _ = state.manager.start_rule(rule);
-            }
+    let result = {
+        let Ok(mut app_state) = state.lock() else {
+            return set_form_error(window, state, "程序状态暂时不可用".to_owned());
+        };
+        app_state.config = candidate;
+        app_state.stats.entry(id.clone()).or_default();
+        app_state.editing_id = None;
+        if restart {
+            app_state
+                .manager
+                .stop_rule(id)
+                .and_then(|_| app_state.manager.start_rule(rule))
+        } else if start && !was_running {
+            app_state.manager.start_rule(rule)
+        } else {
+            Ok(())
         }
-    }
+    };
     window.set_dialog_visible(false);
     window.set_advanced_expanded(false);
+    window.set_invalid_field("".into());
+    window.set_form_error("".into());
     refresh_rules(window, state);
-    set_notice(window, state, "规则已保存".to_owned());
+    let message = match result {
+        Err(error) => format!("规则已保存，发送启停命令失败：{error}"),
+        Ok(()) if restart => "规则已保存，正在重启".to_owned(),
+        Ok(()) if start && !was_running => "规则已保存，正在启动".to_owned(),
+        Ok(()) => "规则已保存".to_owned(),
+    };
+    set_notice(window, state, message);
 }
 
 fn request_delete_rule(window: &MainWindow, state: &Arc<Mutex<AppState>>, id: String) {
@@ -944,68 +1077,65 @@ fn toggle_rule(window: &MainWindow, state: &Arc<Mutex<AppState>>, id: String) {
     }
 }
 
-enum BulkOutcome {
-    NothingToDo(String),
-    Failed(String),
-    Done,
-}
-
 fn start_all(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
-    let outcome = match state.lock() {
-        Ok(state) => {
-            if state.config.rules.is_empty() {
-                BulkOutcome::NothingToDo("还没有规则，请先点击「新增规则」创建".to_owned())
-            } else if state.config.rules.iter().all(|rule| {
-                state
-                    .stats
-                    .get(&rule.id)
-                    .map(|stats| is_active_status(&stats.status))
-                    .unwrap_or(false)
-            }) {
-                BulkOutcome::NothingToDo("全部规则已在运行".to_owned())
-            } else {
-                match state.manager.start_all(state.config.rules.clone()) {
-                    Ok(()) => BulkOutcome::Done,
-                    Err(error) => BulkOutcome::Failed(format!("无法启动全部规则：{error}")),
-                }
-            }
-        }
-        Err(_) => BulkOutcome::Failed("程序状态暂时不可用".to_owned()),
-    };
-
-    match outcome {
-        BulkOutcome::NothingToDo(message) => set_hint(window, state, message),
-        BulkOutcome::Failed(message) => set_notice(window, state, message),
-        BulkOutcome::Done => {}
-    }
+    apply_bulk(window, state, true, false);
 }
 
 fn stop_all(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
-    let outcome = match state.lock() {
-        Ok(state) => {
-            let any_running = state.config.rules.iter().any(|rule| {
-                state
+    apply_bulk(window, state, false, false);
+}
+
+fn apply_bulk(window: &MainWindow, state: &Arc<Mutex<AppState>>, start: bool, selected_only: bool) {
+    let (manager, rules) = {
+        let Ok(app) = state.lock() else {
+            return set_notice(window, state, "程序状态暂时不可用".to_owned());
+        };
+        let visible = selected_only.then(|| visible_rule_ids(&app));
+        let rules = app
+            .config
+            .rules
+            .iter()
+            .filter(|rule| {
+                if let Some(ids) = &visible {
+                    if !ids.contains(&rule.id) || !app.selected_ids.contains(&rule.id) {
+                        return false;
+                    }
+                }
+                let status = app
                     .stats
                     .get(&rule.id)
-                    .map(|stats| is_active_status(&stats.status))
-                    .unwrap_or(false)
-            });
-            if !any_running {
-                BulkOutcome::NothingToDo("当前没有运行中的规则".to_owned())
-            } else {
-                match state.manager.stop_all() {
-                    Ok(()) => BulkOutcome::Done,
-                    Err(error) => BulkOutcome::Failed(format!("无法停止全部规则：{error}")),
+                    .map(|s| &s.status)
+                    .unwrap_or(&RuleStatus::Stopped);
+                if start {
+                    !is_active_status(status)
+                } else {
+                    *status == RuleStatus::Running
                 }
-            }
-        }
-        Err(_) => BulkOutcome::Failed("程序状态暂时不可用".to_owned()),
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        (app.manager.clone(), rules)
     };
-
-    match outcome {
-        BulkOutcome::NothingToDo(message) => set_hint(window, state, message),
-        BulkOutcome::Failed(message) => set_notice(window, state, message),
-        BulkOutcome::Done => {}
+    if rules.is_empty() {
+        return set_hint(
+            window,
+            state,
+            if start {
+                "没有可启动的规则"
+            } else {
+                "没有可停止的规则"
+            },
+        );
+    }
+    let result = if start {
+        manager.start_all(rules)
+    } else {
+        rules
+            .into_iter()
+            .try_for_each(|rule| manager.stop_rule(rule.id))
+    };
+    if let Err(error) = result {
+        set_notice(window, state, format!("发送批量操作失败：{error}"));
     }
 }
 
@@ -1304,6 +1434,14 @@ fn refresh_rules(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
 
     let total_rules = state.config.rules.len() as i32;
     let mut running_rules = 0i32;
+    let mut stopped_rules = 0;
+    let mut failed_rules = 0;
+    let mut connections = 0u64;
+    let mut startable_selected = 0;
+    let mut stoppable_selected = 0;
+    let mut hidden_running = 0;
+    let mut hidden_startable = 0;
+    let mut stoppable = 0;
     let mut traffic_up = 0u64;
     let mut traffic_down = 0u64;
     let mut rows = Vec::new();
@@ -1311,26 +1449,40 @@ fn refresh_rules(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
     for rule in &state.config.rules {
         let stats = state.stats.get(&rule.id).cloned().unwrap_or_default();
         let active = is_active_status(&stats.status);
+        let can_stop = stats.status == RuleStatus::Running;
         if active {
             running_rules += 1;
+        } else if stats.status == RuleStatus::Error {
+            failed_rules += 1;
+        } else {
+            stopped_rules += 1;
         }
+        stoppable += i32::from(can_stop);
+        connections += stats.active_connections;
         traffic_up = traffic_up.saturating_add(stats.bytes_to_target);
         traffic_down = traffic_down.saturating_add(stats.bytes_to_client);
 
         if !visible_ids.contains(&rule.id) {
+            hidden_running += i32::from(can_stop);
+            hidden_startable += i32::from(!active);
             continue;
         }
 
+        if state.selected_ids.contains(&rule.id) {
+            startable_selected += i32::from(!active);
+            stoppable_selected += i32::from(can_stop);
+        }
         rows.push(RuleRow {
             id: SharedString::from(rule.id.clone()),
             name: SharedString::from(rule.name.clone()),
             selected: state.selected_ids.contains(&rule.id),
-            listen: SharedString::from(format!(
-                "{}:{}",
-                display_listen_address(&rule.listen_address),
-                rule.listen_port
-            )),
-            target: SharedString::from(format!("{}:{}", rule.target_host, rule.target_port)),
+            listen: endpoint(
+                &display_listen_address(&rule.listen_address),
+                rule.listen_port,
+            )
+            .into(),
+            listen_raw: endpoint(&rule.listen_address, rule.listen_port).into(),
+            target: endpoint(&rule.target_host, rule.target_port).into(),
             status: SharedString::from(stats.status.as_str()),
             status_kind: SharedString::from(status_kind(&stats.status)),
             active,
@@ -1362,6 +1514,17 @@ fn refresh_rules(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
     window.set_delete_selected_label(delete_selected_label.into());
     window.set_total_rules(total_rules);
     window.set_running_rules(running_rules);
+    window.set_stopped_rules(stopped_rules);
+    window.set_failed_rules(failed_rules);
+    window.set_connections(connections.to_string().into());
+    window.set_stoppable(stoppable);
+    window.set_hidden_running(hidden_running);
+    window.set_hidden_startable(hidden_startable);
+    window.set_startable_selected(startable_selected);
+    window.set_stoppable_selected(stoppable_selected);
+    if window.get_dialog_visible() {
+        refresh_edit_status(window, &state);
+    }
     window.set_traffic_up(format_bytes(traffic_up).into());
     window.set_traffic_down(format_bytes(traffic_down).into());
     if total_rules == 0 {
@@ -1371,7 +1534,7 @@ fn refresh_rules(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
         window.set_empty_title("没有找到规则".into());
         window.set_empty_desc("试试更换搜索词或筛选条件".into());
     }
-    window.set_logs(log_model(&state.recent_logs));
+    refresh_logs(window, &state.recent_logs);
 }
 
 fn visible_rule_ids(state: &AppState) -> HashSet<String> {
@@ -1401,19 +1564,22 @@ fn rule_matches_filter(
     let active = is_active_status(status);
     match filter_mode {
         "running" if !active => return false,
-        "stopped" if active => return false,
+        "stopped" if *status != RuleStatus::Stopped => return false,
+        "error" if *status != RuleStatus::Error => return false,
         _ => {}
     }
     if query.is_empty() {
         return true;
     }
     let haystack = format!(
-        "{} {}:{} {}:{}",
+        "{} {} {} {}",
         rule.name,
-        display_listen_address(&rule.listen_address),
-        rule.listen_port,
-        rule.target_host,
-        rule.target_port
+        endpoint(
+            &display_listen_address(&rule.listen_address),
+            rule.listen_port
+        ),
+        endpoint(&rule.listen_address, rule.listen_port),
+        endpoint(&rule.target_host, rule.target_port)
     )
     .to_lowercase();
     haystack.contains(query)
@@ -1436,17 +1602,53 @@ fn status_kind(status: &RuleStatus) -> &'static str {
     }
 }
 
-fn log_model(logs: &[RecentLog]) -> ModelRc<LogRow> {
+fn endpoint(host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+fn compact_endpoint(value: &str, capacity: usize) -> String {
+    let len = value.chars().count();
+    if len <= capacity {
+        return value.into();
+    }
+    // 短列也要保留完整端口；不按字节切割主机名。
+    let suffix = value.rsplit_once(':').map_or(0, |(_, port)| port.len() + 1);
+    let keep = capacity.saturating_sub(1);
+    let head = keep.saturating_sub(suffix).div_ceil(2);
+    let tail = (keep - head).max(suffix);
+    format!(
+        "{}…{}",
+        value.chars().take(head).collect::<String>(),
+        value
+            .chars()
+            .skip(len.saturating_sub(tail))
+            .collect::<String>()
+    )
+}
+
+fn refresh_logs(window: &MainWindow, logs: &[RecentLog]) {
+    let warnings_only = window.get_warnings_only();
+    let mut warnings = 0;
     let rows = logs
         .iter()
         .rev()
+        .filter(|log| {
+            let warning = matches!(log.level.as_str(), "WARN" | "ERROR");
+            warnings += i32::from(warning);
+            !warnings_only || warning
+        })
         .map(|log| LogRow {
             time: SharedString::from(log.time.clone()),
             level: SharedString::from(log.level.clone()),
             message: SharedString::from(log.message.clone()),
         })
         .collect::<Vec<_>>();
-    ModelRc::new(VecModel::from(rows))
+    window.set_warning_count(warnings);
+    window.set_logs(ModelRc::new(VecModel::from(rows)));
 }
 
 fn push_recent_log(state: &mut AppState, level: &str, message: impl Into<String>) {
@@ -1513,7 +1715,7 @@ fn set_notice(window: &MainWindow, state: &Arc<Mutex<AppState>>, message: String
         state.notice = visible.clone();
         state.notice_warning = warning;
         push_recent_log(&mut state, level, visible.clone());
-        window.set_logs(log_model(&state.recent_logs));
+        refresh_logs(window, &state.recent_logs);
     }
     window.set_notice_warning(warning);
     window.set_notice(visible.into());
@@ -1531,6 +1733,7 @@ fn set_hint(window: &MainWindow, state: &Arc<Mutex<AppState>>, message: impl Int
 }
 
 fn set_form_error(window: &MainWindow, state: &Arc<Mutex<AppState>>, message: String) {
+    window.set_invalid_field("".into());
     window.set_form_error(message.clone().into());
     set_notice(window, state, message);
 }
@@ -1614,9 +1817,6 @@ fn format_bytes(value: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{should_hide_to_tray, should_report_rule_failure};
-    use std::collections::HashSet;
-    use tcp_forwarder::core::RuleStatus;
 
     #[test]
     fn close_request_hides_only_when_setting_enabled_and_tray_available() {
@@ -1655,42 +1855,223 @@ mod tests {
         ));
     }
 
+    use super::*;
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+    use slint::platform::{Platform, WindowAdapter};
+
+    struct TestPlatform;
+    impl Platform for TestPlatform {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+            Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+        }
+    }
+
+    // 只模拟 UI 状态，不启动监听、不读取或写入用户配置。
+    fn test_state() -> Arc<Mutex<AppState>> {
+        let (manager, _events) = spawn_manager();
+        Arc::new(Mutex::new(AppState {
+            manager,
+            config: AppConfig::default(),
+            store: None,
+            stats: HashMap::new(),
+            editing_id: None,
+            logger: None,
+            notice: String::new(),
+            notice_warning: false,
+            recent_logs: Vec::new(),
+            search_query: String::new(),
+            filter_mode: "all".to_owned(),
+            selected_ids: HashSet::new(),
+            pending_delete_ids: Vec::new(),
+            tray_available: false,
+            reported_failures: HashSet::new(),
+            shutdown_started: false,
+        }))
+    }
+
+    #[test]
+    fn endpoints_keep_the_port_and_support_raw_address_search() {
+        let target = endpoint("reports-staging.internal.example.com", 18443);
+        let compact = compact_endpoint(&target, 22);
+        assert!(compact.starts_with("reports"));
+        assert!(compact.ends_with(".com:18443"));
+        assert_eq!(compact.chars().count(), 22);
+        assert_eq!(endpoint("::1", 8080), "[::1]:8080");
+        assert_eq!(
+            compact_endpoint("192.0.2.100:18443", 20),
+            "192.0.2.100:18443"
+        );
+        let rule = ForwardRule {
+            listen_port: 8080,
+            ..Default::default()
+        };
+        assert!(rule_matches_filter(
+            &rule,
+            &RuleStatus::Stopped,
+            "0.0.0.0:8080",
+            "all"
+        ));
+        assert!(rule_matches_filter(
+            &rule,
+            &RuleStatus::Error,
+            "8080",
+            "error"
+        ));
+        assert!(!rule_matches_filter(
+            &rule,
+            &RuleStatus::Error,
+            "",
+            "stopped"
+        ));
+        assert!(!rule_matches_filter(
+            &rule,
+            &RuleStatus::Stopped,
+            "",
+            "error"
+        ));
+    }
+
+    #[test]
+    fn validation_and_filtered_selection_stay_local_to_their_scope() {
+        slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
+        let window = MainWindow::new().unwrap();
+        let state = test_state();
+        install_callbacks(&window, &state, &Rc::new(RefCell::new(None)));
+        window.invoke_new_rule();
+        window.invoke_save_rule(false);
+        assert_eq!(window.get_invalid_field(), "name");
+        window.set_form_name("test".into());
+        window.set_form_listen_port("65536".into());
+        window.invoke_save_rule(false);
+        assert_eq!(window.get_invalid_field(), "listen");
+        window.set_form_listen_port("65535".into());
+        window.set_form_allowed_clients("bad-ip".into());
+        window.invoke_save_rule(false);
+        assert!(window.get_advanced_expanded());
+        assert_eq!(window.get_invalid_field(), "clients");
+        window.invoke_cancel_rule();
+        assert!(window.get_notice().is_empty());
+        let mut app = state.lock().unwrap();
+        assert!(app.recent_logs.is_empty());
+        for (id, status) in [
+            ("a", RuleStatus::Running),
+            ("b", RuleStatus::Error),
+            ("c", RuleStatus::Stopped),
+        ] {
+            app.config.rules.push(ForwardRule {
+                id: id.into(),
+                name: id.into(),
+                ..Default::default()
+            });
+            app.stats.insert(
+                id.into(),
+                RuleStats {
+                    status,
+                    ..Default::default()
+                },
+            );
+            app.selected_ids.insert(id.into());
+        }
+        app.filter_mode = "error".into();
+        push_recent_log(&mut app, "INFO", "info");
+        push_recent_log(&mut app, "WARN", "warning");
+        drop(app);
+        window.set_warnings_only(true);
+        refresh_rules(&window, &state);
+        assert_eq!(window.get_warning_count(), 1);
+        assert_eq!(slint::Model::row_count(&window.get_logs()), 1);
+        assert_eq!(window.get_hidden_running(), 1);
+        assert_eq!(window.get_hidden_startable(), 1);
+        assert_eq!(window.get_failed_rules(), 1);
+        assert_eq!(window.get_stopped_rules(), 1);
+        assert_eq!(window.get_selected_count(), 1);
+        assert_eq!(window.get_startable_selected(), 1);
+        assert_eq!(window.get_stoppable_selected(), 0);
+        assert_eq!(
+            state.lock().unwrap().selected_ids,
+            HashSet::from(["b".to_string()])
+        );
+    }
+
+    #[test]
+    fn manual_start_survives_edits_independently_of_auto_start() {
+        slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
+        let window = MainWindow::new().unwrap();
+        let state = test_state();
+        let (manager, mut events) = spawn_manager();
+        let path = std::env::temp_dir().join(format!("tcp-forwarder-{}.json", new_rule_id()));
+        {
+            let mut app = state.lock().unwrap();
+            app.store = Some(ConfigStore::new(&path));
+            app.manager = manager.clone();
+        }
+        // 仅在回环地址上使用临时端口；同步命令确保之前的启停事件均已发出。
+        let port = || {
+            std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port()
+        };
+        let drain = |events: &mut tokio::sync::mpsc::UnboundedReceiver<ManagerEvent>| {
+            manager.stop_rule_and_wait("barrier").unwrap();
+            let mut statuses = Vec::new();
+            while let Ok(event) = events.try_recv() {
+                if let ManagerEvent::RuleStatus { status, .. } = &event {
+                    statuses.push(status.clone());
+                }
+                apply_manager_event(&window, &state, event);
+            }
+            statuses
+        };
+        begin_new_rule(&window, &state);
+        window.set_form_name("Local".into());
+        window.set_form_listen_address("127.0.0.1".into());
+        window.set_form_listen_port(port().to_string().into());
+        window.set_form_enabled(true);
+        save_rule(&window, &state, false);
+        assert!(drain(&mut events).is_empty());
+        let id = state.lock().unwrap().config.rules[0].id.clone();
+        begin_edit_rule(&window, &state, id.clone(), false);
+        window.set_form_enabled(false);
+        save_rule(&window, &state, true);
+        assert_eq!(
+            drain(&mut events),
+            [RuleStatus::Starting, RuleStatus::Running]
+        );
+        begin_edit_rule(&window, &state, id.clone(), false);
+        window.set_form_name("Renamed".into());
+        save_rule(&window, &state, false);
+        assert!(drain(&mut events).is_empty());
+        begin_edit_rule(&window, &state, id.clone(), false);
+        assert!(window.get_editing_running());
+        window.set_form_listen_port(port().to_string().into());
+        save_rule(&window, &state, false);
+        assert_eq!(
+            drain(&mut events),
+            [
+                RuleStatus::Stopping,
+                RuleStatus::Stopped,
+                RuleStatus::Starting,
+                RuleStatus::Running
+            ]
+        );
+        assert!(!ConfigStore::new(&path).load().unwrap().rules[0].enabled);
+        begin_edit_rule(&window, &state, id.clone(), true);
+        assert!(window.get_form_listen_port().is_empty());
+        assert!(state.lock().unwrap().editing_id.is_none());
+        state.lock().unwrap().selected_ids.insert(id);
+        apply_bulk(&window, &state, false, true);
+        assert_eq!(
+            drain(&mut events),
+            [RuleStatus::Stopping, RuleStatus::Stopped]
+        );
+        manager.shutdown().unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn exit_confirmation_preserves_forwarding_until_confirmed() {
-        use super::*;
-        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-        use slint::platform::{Platform, WindowAdapter};
-
-        struct TestPlatform;
-        impl Platform for TestPlatform {
-            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
-                Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
-            }
-        }
-
-        // 只模拟 UI 状态，不启动监听、不读取或写入用户配置。
-        fn test_state() -> Arc<Mutex<AppState>> {
-            let (manager, _events) = spawn_manager();
-            Arc::new(Mutex::new(AppState {
-                manager,
-                config: AppConfig::default(),
-                store: None,
-                stats: HashMap::new(),
-                editing_id: None,
-                logger: None,
-                notice: String::new(),
-                notice_warning: false,
-                recent_logs: Vec::new(),
-                search_query: String::new(),
-                filter_mode: "all".to_owned(),
-                selected_ids: HashSet::new(),
-                pending_delete_ids: Vec::new(),
-                tray_available: false,
-                reported_failures: HashSet::new(),
-                shutdown_started: false,
-            }))
-        }
-
         slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
         let window = MainWindow::new().unwrap();
         let state = test_state();

@@ -1,5 +1,5 @@
-import { ComboBox, ScrollView, VerticalBox, HorizontalBox } from "std-widgets.slint";
-import { AppButton, AppCheckBox, FilterChip, IconButton, LinkButton, MenuEntry, MiniButton, StatusBadge, TableCheckBox } from "components.slint";
+import { ScrollView } from "std-widgets.slint";
+import { AppButton, AppCheckBox, FilterChip, IconButton, KeyTarget, LinkButton, MenuEntry, MiniButton, StatusBadge, TableCheckBox } from "components.slint";
 import { RuleDialog } from "rule-dialog.slint";
 
 export struct RuleRow {
@@ -7,6 +7,7 @@ export struct RuleRow {
     name: string,
     selected: bool,
     listen: string,
+    listen_raw: string,
     target: string,
     status: string,
     status_kind: string,
@@ -25,11 +26,11 @@ export struct LogRow {
 
 export component MainWindow inherits Window {
     title: "TCP Forwarder";
-    preferred-width: 900px;
-    preferred-height: 630px;
+    preferred-width: 1040px;
+    preferred-height: 680px;
     min-width: 900px;
     min-height: 600px;
-    background: #f1f5f9;
+    background: #f5f7fa;
 
     in-out property <[RuleRow]> rules;
     in-out property <[LogRow]> logs;
@@ -41,6 +42,20 @@ export component MainWindow inherits Window {
     in-out property <string> filter-mode: "all";
     in-out property <int> total-rules;
     in-out property <int> running-rules;
+    in-out property <int> stopped-rules;
+    in-out property <int> failed-rules;
+    in-out property <int> stoppable;
+    in-out property <int> hidden-running;
+    in-out property <int> hidden-startable;
+    in-out property <int> startable-selected;
+    in-out property <int> stoppable-selected;
+    in-out property <string> connections;
+    property <int> startable: stopped-rules + failed-rules;
+    property <bool> compact;
+    changed width => { root.compact = root.width < 1040px; }
+    property <bool> confirm-bulk;
+    property <bool> bulk-start;
+    property <bool> confirming: root.exit-confirm-visible || root.delete-confirm-visible || root.confirm-bulk;
     in-out property <bool> batch-mode: false;
     in-out property <int> selected-count;
     in-out property <bool> all-visible-selected;
@@ -50,19 +65,27 @@ export component MainWindow inherits Window {
     in-out property <string> traffic-down;
     in-out property <string> empty-title;
     in-out property <string> empty-desc;
-    in-out property <bool> logs-expanded;
+    in-out property <bool> warnings-only;
+    in-out property <int> warning-count;
+    property <int> log-size: 1;
+    callback log-filter-changed;
     in-out property <bool> advanced-expanded;
     in-out property <bool> menu-visible;
-    in-out property <int> menu-index;
+    property <length> menu-anchor-bottom;
+    property <string> menu-listen;
+    property <string> menu-target;
     in-out property <string> menu-rule-id;
     in-out property <length> table-scroll-y;
-    in-out property <bool> error-tip-visible: false;
-    in-out property <length> error-tip-x;
-    in-out property <length> error-tip-y;
-    in-out property <string> error-tip-title;
-    in-out property <string> error-tip-text;
-    in-out property <bool> error-tip-warning: false;
-    in-out property <string> error-tip-owner;
+    property <string> error-detail;
+    property <string> error-caption;
+    property <bool> modal: root.confirming || root.dialog-visible || root.error-detail != "" || root.menu-visible;
+    in-out property <bool> editing-running;
+    in-out property <bool> editing-busy;
+    in-out property <string> invalid-field;
+    callback focus-invalid;
+    focus-invalid => { editor.focus-invalid(); }
+    pure callback compact-endpoint(string, int) -> string;
+    pure callback client-summary(string) -> string;
 
     in-out property <string> dialog-title;
     in-out property <bool> dialog-visible;
@@ -83,7 +106,8 @@ export component MainWindow inherits Window {
     in-out property <string> form-error;
 
     callback new-rule;
-    callback edit-rule(string);
+    callback edit-rule(string, bool);
+    callback toggle-selected(bool);
     callback request-delete-rule(string);
     callback request-delete-selected;
     callback confirm-delete;
@@ -99,7 +123,7 @@ export component MainWindow inherits Window {
     callback stop-all;
     callback open-config;
     callback open-log-file;
-    callback save-rule;
+    callback save-rule(bool);
     callback cancel-rule;
     callback filters-changed;
     callback clear-filters;
@@ -112,20 +136,64 @@ export component MainWindow inherits Window {
         }
     }
 
-    property <length> menu-anchor-bottom: 157px + (root.menu-index * 54px) + root.table-scroll-y;
-    property <length> menu-y: root.menu-anchor-bottom + 70px > root.height - 8px
-        ? max(8px, root.menu-anchor-bottom - 104px)
+    property <length> menu-y: root.menu-anchor-bottom + 158px > root.height - 8px
+        ? max(8px, root.menu-anchor-bottom - 184px)
         : root.menu-anchor-bottom;
 
-    FocusScope {
-        key-pressed(event) => {
-            if (event.text == Key.Escape) {
-                if (root.exit-confirm-visible) {
-                    root.cancel-exit();
+    clipboard := TextInput { visible: false; read-only: true; }
+    function copy-value(value: string) {
+        clipboard.text = value;
+        clipboard.select-all();
+        clipboard.copy();
+        clipboard.clear-selection();
+        copied.restart();
+    }
+    copied := Timer { interval: 1500ms; running: false; triggered => { self.running = false; } }
+    function request-bulk(start: bool) {
+        root.bulk-start = start;
+        if ((start ? root.hidden-startable : root.hidden-running) > 0) {
+            root.confirm-bulk = true;
+        } else if (start) {
+            root.start-all();
+        } else {
+            root.stop-all();
+        }
+    }
+    function cancel-confirmation() {
+        if (root.exit-confirm-visible) { root.cancel-exit(); }
+        else if (root.confirm-bulk) { root.confirm-bulk = false; }
+        else { root.cancel-delete(); }
+    }
+    changed modal => {
+        if (!root.modal) { commands.focus(); }
+    }
+
+    forward-focus: commands;
+    commands := FocusScope {
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if (!root.modal && event.modifiers.control) {
+                if (event.text == "f") {
+                    search-input.focus();
+                    search-input.select-all();
                     return accept;
                 }
-                if (root.delete-confirm-visible) {
-                    root.cancel-delete();
+                if (event.text == "n" && !root.batch-mode) {
+                    root.new-rule();
+                    return accept;
+                }
+            }
+            if (event.text == Key.Escape) {
+                if (root.confirming) {
+                    root.cancel-confirmation();
+                    return accept;
+                }
+                if (root.error-detail != "") {
+                    root.error-detail = "";
+                    return accept;
+                }
+                if (root.menu-visible) {
+                    root.menu-visible = false;
                     return accept;
                 }
                 if (root.dialog-visible) {
@@ -137,16 +205,12 @@ export component MainWindow inherits Window {
                     root.batch-mode-changed();
                     return accept;
                 }
-                if (root.menu-visible) {
-                    root.menu-visible = false;
-                    return accept;
-                }
                 return reject;
             }
             return reject;
         }
 
-        VerticalLayout {
+        content := VerticalLayout {
             padding-top: 14px;
             padding-bottom: 12px;
             padding-left: 16px;
@@ -155,10 +219,12 @@ export component MainWindow inherits Window {
 
             // ---------- toolbar ----------
             HorizontalLayout {
-                height: 30px;
-                spacing: 8px;
+                height: 32px;
+                spacing: root.compact ? 5px : 8px;
+                cross-axis-alignment: center;
 
-                AppButton {
+                if !root.batch-mode : AppButton {
+                    Tooltip { text: @markdown("\{"新增规则  Ctrl+N"}"); }
                     label: "新增规则";
                     icon: "plus";
                     primary: true;
@@ -166,13 +232,16 @@ export component MainWindow inherits Window {
                 }
 
                 Rectangle {
-                    width: 190px;
-                    height: 30px;
-                    horizontal-stretch: 0;
+                    min-width: 130px;
+                    preferred-width: 196px;
+                    max-width: 250px;
+                    height: 32px;
+                    horizontal-stretch: 1;
+                    Tooltip { text: @markdown("\{"搜索名称、地址或端口  Ctrl+F"}"); }
                     background: #ffffff;
                     border-width: 1px;
                     border-color: search-input.has-focus ? #60a5fa : #cbd5e1;
-                    border-radius: 7px;
+                    border-radius: 6px;
                     clip: true;
 
                     animate border-color { duration: 100ms; }
@@ -226,10 +295,10 @@ export component MainWindow inherits Window {
 
                             Text {
                                 visible: root.search-query == "" && !search-input.has-focus;
-                                text: "搜索规则或地址";
+                                text: root.compact ? "搜索规则或端口" : "搜索名称、地址或端口";
                                 width: 100%;
                                 height: 100%;
-                                color: #a3afbf;
+                                color: #718096;
                                 font-size: 12.5px;
                                 vertical-alignment: center;
                                 overflow: elide;
@@ -269,10 +338,19 @@ export component MainWindow inherits Window {
                         }
                         FilterChip {
                             label: "已停止";
-                            count: max(0, root.total-rules - root.running-rules);
+                            count: root.stopped-rules;
                             active: root.filter-mode == "stopped";
                             clicked => {
                                 root.filter-mode = "stopped";
+                                root.filters-changed();
+                            }
+                        }
+                        FilterChip {
+                            label: "异常";
+                            count: root.failed-rules;
+                            active: root.filter-mode == "error";
+                            clicked => {
+                                root.filter-mode = "error";
                                 root.filters-changed();
                             }
                         }
@@ -289,17 +367,17 @@ export component MainWindow inherits Window {
                     }
                 }
                 if !root.batch-mode : AppButton {
-                    label: "启动全部";
-                    icon: "play";
-                    enabled: root.total-rules > root.running-rules;
-                    clicked => { root.start-all(); }
+                    label: "启动全部 (" + root.startable + ")";
+                    icon: root.compact ? "" : "play";
+                    enabled: root.startable > 0;
+                    clicked => { root.request-bulk(true); }
                 }
                 if !root.batch-mode : AppButton {
-                    label: "停止全部";
-                    icon: "stop";
+                    label: "停止全部 (" + root.stoppable + ")";
+                    icon: root.compact ? "" : "stop";
                     danger: true;
-                    enabled: root.running-rules > 0;
-                    clicked => { root.stop-all(); }
+                    enabled: root.stoppable > 0;
+                    clicked => { root.request-bulk(false); }
                 }
                 if root.batch-mode : AppButton {
                     label: "取消批量";
@@ -307,6 +385,16 @@ export component MainWindow inherits Window {
                         root.batch-mode = false;
                         root.batch-mode-changed();
                     }
+                }
+                if root.batch-mode : AppButton {
+                    label: "启动选中";
+                    enabled: root.startable-selected > 0;
+                    clicked => { root.toggle-selected(true); }
+                }
+                if root.batch-mode : AppButton {
+                    label: "停止选中";
+                    enabled: root.stoppable-selected > 0;
+                    clicked => { root.toggle-selected(false); }
                 }
                 if root.batch-mode : AppButton {
                     label: root.delete-selected-label;
@@ -318,43 +406,25 @@ export component MainWindow inherits Window {
 
             // ---------- summary ----------
             HorizontalLayout {
-                height: 16px;
-                spacing: 7px;
+                height: 20px;
+                spacing: 10px;
                 cross-axis-alignment: center;
-
-                Text { text: "共"; color: #64748b; font-size: 11.5px; vertical-alignment: center; }
-                Text { text: root.total-rules; color: #334155; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
-                Text { text: "条规则"; color: #64748b; font-size: 11.5px; vertical-alignment: center; }
-                Text { text: "·"; color: #cbd5e1; font-size: 11.5px; vertical-alignment: center; }
-
                 Rectangle {
-                    width: 12px;
-                    height: 12px;
-                    horizontal-stretch: 0;
-                    border-radius: 6px;
-                    background: #22c55e29;
-
-                    Rectangle {
-                        x: 3px;
-                        y: 3px;
-                        width: 6px;
-                        height: 6px;
-                        border-radius: 3px;
-                        background: #22c55e;
-                    }
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: root.running-rules > 0 ? #16a34a : #94a3b8;
                 }
-                Text { text: root.running-rules; color: #334155; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
-                Text { text: "条运行中"; color: #64748b; font-size: 11.5px; vertical-alignment: center; }
-                Text { text: "·"; color: #cbd5e1; font-size: 11.5px; vertical-alignment: center; }
-                Text { text: "累计"; color: #64748b; font-size: 11.5px; vertical-alignment: center; }
-                Text { text: "↑"; color: #0284c7; font-size: 11.5px; vertical-alignment: center; }
-                Text { text: root.traffic-up; color: #334155; font-size: 11.5px; vertical-alignment: center; }
-                Text { text: "↓"; color: #7c3aed; font-size: 11.5px; vertical-alignment: center; }
-                Text { text: root.traffic-down; color: #334155; font-size: 11.5px; vertical-alignment: center; }
-
-                Rectangle { horizontal-stretch: 1; background: transparent; }
-
-                Text { text: "流量实时统计"; color: #9aa8ba; font-size: 11px; vertical-alignment: center; }
+                Text { text: root.running-rules + " 条运行中"; color: #334155; font-size: 12px; }
+                Text { text: "·"; color: #94a3b8; }
+                Text { text: root.connections + " 个活动连接"; color: #334155; font-size: 12px; }
+                Text { text: "·   累计"; color: #64748b; font-size: 12px; }
+                Text { text: "↑ " + root.traffic-up; color: #0369a1; font-size: 12px; }
+                Text { text: "↓ " + root.traffic-down; color: #6d28d9; font-size: 12px; }
+                if root.failed-rules > 0 : Text { text: root.failed-rules + " 条异常"; color: #b91c1c; font-size: 12px; }
+                Rectangle { horizontal-stretch: 1; }
+                if root.batch-mode : Text { text: "已选择 " + root.selected-count + " 条"; color: #1d4ed8; font-size: 12px; }
+                Text { text: "显示 " + root.rules.length + " / " + root.total-rules + " 条规则"; color: #52627a; font-size: 12px; }
             }
 
             // ---------- table ----------
@@ -382,13 +452,14 @@ export component MainWindow inherits Window {
                         HorizontalLayout {
                             padding-left: 12px;
                             padding-right: 12px;
-                            spacing: 10px;
+                            spacing: 7px;
 
                             if root.batch-mode : Rectangle {
                                 width: 24px;
                                 background: transparent;
 
                                 TableCheckBox {
+                                    description: "全选当前筛选结果";
                                     x: (parent.width - self.width) / 2;
                                     y: (parent.height - self.height) / 2;
                                     checked: root.all-visible-selected;
@@ -398,33 +469,34 @@ export component MainWindow inherits Window {
                             }
 
                             Rectangle {
-                                horizontal-stretch: 1.5;
-                                min-width: 150px;
+                                horizontal-stretch: 1;
+                                min-width: root.compact ? 120px : 140px;
                                 background: transparent;
                                 clip: true;
 
-                                Text { x: 0px; width: 100%; height: 100%; text: "规则"; color: #6b7a90; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
+                                Text { x: 0px; width: 100%; height: 100%; text: "规则名称"; color: #52627a; font-size: 12px; font-weight: 600; vertical-alignment: center; }
                             }
                             Rectangle {
                                 horizontal-stretch: 1;
-                                min-width: 104px;
+                                min-width: 155px;
                                 background: transparent;
                                 clip: true;
 
-                                Text { x: 0px; width: 100%; height: 100%; text: "监听端点"; color: #6b7a90; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
+                                Text { x: 0px; width: 100%; height: 100%; text: "监听地址"; color: #52627a; font-size: 12px; font-weight: 600; vertical-alignment: center; }
                             }
+                            Rectangle { width: 18px; }
                             Rectangle {
-                                horizontal-stretch: 1.1;
-                                min-width: 112px;
+                                horizontal-stretch: 1.6;
+                                min-width: root.compact ? 145px : 175px;
                                 background: transparent;
                                 clip: true;
 
-                                Text { x: 0px; width: 100%; height: 100%; text: "目标端点"; color: #6b7a90; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
+                                Text { x: 0px; width: 100%; height: 100%; text: "目标地址"; color: #52627a; font-size: 12px; font-weight: 600; vertical-alignment: center; }
                             }
-                            Text { text: "状态"; width: 100px; color: #6b7a90; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
-                            Text { text: "连接"; width: 56px; color: #6b7a90; font-size: 11.5px; font-weight: 600; horizontal-alignment: right; vertical-alignment: center; }
-                            Text { text: "流量"; width: 104px; color: #6b7a90; font-size: 11.5px; font-weight: 600; horizontal-alignment: right; vertical-alignment: center; }
-                            Text { text: "操作"; width: root.batch-mode ? 116px : 150px; color: #6b7a90; font-size: 11.5px; font-weight: 600; horizontal-alignment: right; vertical-alignment: center; }
+                            Text { text: "状态"; width: 100px; color: #52627a; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                            Text { text: "连接"; width: root.compact ? 44px : 56px; color: #52627a; font-size: 12px; font-weight: 600; horizontal-alignment: right; vertical-alignment: center; }
+                            Text { text: "流量"; width: root.compact ? 82px : 100px; color: #52627a; font-size: 12px; font-weight: 600; horizontal-alignment: right; vertical-alignment: center; }
+                            Text { text: "操作"; width: 118px; color: #52627a; font-size: 12px; font-weight: 600; horizontal-alignment: right; vertical-alignment: center; }
                         }
                     }
 
@@ -433,7 +505,6 @@ export component MainWindow inherits Window {
                         content-y <=> root.table-scroll-y;
                         scrolled => {
                             root.menu-visible = false;
-                            root.error-tip-visible = false;
                         }
 
                         VerticalLayout {
@@ -442,16 +513,15 @@ export component MainWindow inherits Window {
 
                             for row[index] in root.rules : Rectangle {
                                 height: 54px;
-                                background: row-touch.has-hover || status-touch.has-hover
-                                    ? #f8fafc
-                                    : #ffffff;
+                                background: row.selected || row-touch.has-hover || status-touch.has-hover || listen-touch.has-hover || target-touch.has-hover
+                                    ? #f0f6ff : #ffffff;
 
                                 animate background { duration: 100ms; }
 
                                 row-touch := TouchArea {
                                     double-clicked => {
                                         if (!root.batch-mode) {
-                                            root.edit-rule(row.id);
+                                            root.edit-rule(row.id, false);
                                         }
                                     }
                                 }
@@ -465,7 +535,7 @@ export component MainWindow inherits Window {
                                     border-radius: 2px;
                                     background: row.status_kind == "error" ? #ef4444
                                         : row.status_kind == "running" ? #22c55e
-                                        : #f59e0b;
+                                        : row.status_kind == "starting" ? #3b82f6 : #f59e0b;
                                 }
 
                                 Rectangle {
@@ -478,13 +548,14 @@ export component MainWindow inherits Window {
                                 HorizontalLayout {
                                     padding-left: 12px;
                                     padding-right: 12px;
-                                    spacing: 10px;
+                                    spacing: 7px;
 
                                     if root.batch-mode : Rectangle {
                                         width: 24px;
                                         background: transparent;
 
                                         TableCheckBox {
+                                            description: "选择 " + row.name;
                                             x: (parent.width - self.width) / 2;
                                             y: (parent.height - self.height) / 2;
                                             checked: row.selected;
@@ -493,8 +564,8 @@ export component MainWindow inherits Window {
                                     }
 
                                     Rectangle {
-                                        horizontal-stretch: 1.5;
-                                        min-width: 150px;
+                                        horizontal-stretch: 1;
+                                        min-width: root.compact ? 120px : 140px;
                                         background: transparent;
                                         clip: true;
 
@@ -503,6 +574,7 @@ export component MainWindow inherits Window {
                                             y: (parent.height - self.height) / 2 - 1px;
                                             width: parent.width;
                                             text: row.name;
+                                            Tooltip { text: @markdown("\{row.name}"); }
                                             color: #0f172a;
                                             font-size: 13px;
                                             font-weight: 600;
@@ -510,38 +582,43 @@ export component MainWindow inherits Window {
                                         }
                                     }
 
-                                    Rectangle {
+                                    listen-cell := Rectangle {
                                         horizontal-stretch: 1;
-                                        min-width: 104px;
-                                        background: transparent;
+                                        min-width: 155px;
                                         clip: true;
-
                                         Text {
-                                            x: 0px;
-                                            y: (parent.height - self.height) / 2;
                                             width: 100%;
-                                            text: row.listen;
-                                            color: #3f4c60;
+                                            height: 100%;
+                                            x: 0px;
+                                            text: root.compact-endpoint(row.listen, floor(parent.width / 7.25px));
+                                            color: #334155;
                                             font-family: "Consolas";
-                                            font-size: 11.5px;
-                                            overflow: elide;
+                                            font-size: 12.5px;
+                                            vertical-alignment: center;
+                                        }
+                                        Tooltip { text: @markdown("\{row.listen_raw + "  ·  双击复制"}"); }
+                                        listen-touch := TouchArea {
+                                            double-clicked => { root.copy-value(row.listen_raw); }
                                         }
                                     }
-                                    Rectangle {
-                                        horizontal-stretch: 1.1;
-                                        min-width: 112px;
-                                        background: transparent;
+                                    Text { width: 18px; text: "→"; color: #64748b; vertical-alignment: center; font-size: 15px; }
+                                    target-cell := Rectangle {
+                                        horizontal-stretch: 1.6;
+                                        min-width: root.compact ? 145px : 175px;
                                         clip: true;
-
                                         Text {
-                                            x: 0px;
-                                            y: (parent.height - self.height) / 2;
                                             width: 100%;
-                                            text: row.target;
-                                            color: #3f4c60;
+                                            height: 100%;
+                                            x: 0px;
+                                            text: root.compact-endpoint(row.target, floor(parent.width / 7.25px));
+                                            color: #334155;
                                             font-family: "Consolas";
-                                            font-size: 11.5px;
-                                            overflow: elide;
+                                            font-size: 12.5px;
+                                            vertical-alignment: center;
+                                        }
+                                        Tooltip { text: @markdown("\{row.target + "  ·  双击复制"}"); }
+                                        target-touch := TouchArea {
+                                            double-clicked => { root.copy-value(row.target); }
                                         }
                                     }
 
@@ -579,31 +656,24 @@ export component MainWindow inherits Window {
                                             }
                                         }
 
+                                        function show-detail() {
+                                            root.error-caption = row.status_kind == "error" ? "规则启动失败" : "运行警告";
+                                            root.error-detail = row.name + "\n" + row.error;
+                                        }
+                                        Tooltip { text: @markdown("\{row.error}"); }
                                         status-touch := TouchArea {
                                             enabled: row.error != "";
-
-                                            changed has-hover => {
-                                                if (status-touch.has-hover) {
-                                                    root.error-tip-owner = row.id;
-                                                    root.error-tip-x = status-touch.absolute-position.x - root.absolute-position.x;
-                                                    root.error-tip-y = status-touch.absolute-position.y - root.absolute-position.y + 34px;
-                                                    root.error-tip-title = row.status_kind == "error"
-                                                        ? "规则启动失败"
-                                                        : "规则运行提示";
-                                                    root.error-tip-text = row.error;
-                                                    root.error-tip-warning = row.status_kind != "error";
-                                                    root.error-tip-visible = true;
-                                                } else if (root.error-tip-owner == row.id) {
-                                                    root.error-tip-owner = "";
-                                                    root.error-tip-visible = false;
-                                                }
-                                            }
+                                            clicked => { status-cell.show-detail(); }
+                                        }
+                                        KeyTarget {
+                                            enabled: row.error != "";
+                                            activate => { status-cell.show-detail(); }
                                         }
                                     }
 
                                     Text {
                                         text: row.connections;
-                                        width: 56px;
+                                        width: root.compact ? 44px : 56px;
                                         color: #3f4c60;
                                         font-size: 12.5px;
                                         font-weight: 600;
@@ -612,7 +682,7 @@ export component MainWindow inherits Window {
                                     }
 
                                     Rectangle {
-                                        width: 104px;
+                                        width: root.compact ? 82px : 100px;
                                         background: transparent;
 
                                         VerticalLayout {
@@ -624,21 +694,21 @@ export component MainWindow inherits Window {
                                                 alignment: end;
                                                 spacing: 3px;
 
-                                                Text { text: "↑"; color: #0284c7; font-size: 11px; vertical-alignment: center; }
-                                                Text { text: row.up; color: #41506a; font-size: 11px; vertical-alignment: center; }
+                                                Text { text: "↑"; color: #0284c7; font-size: 12px; vertical-alignment: center; }
+                                                Text { text: row.up; color: #41506a; font-size: 12px; vertical-alignment: center; }
                                             }
                                             HorizontalLayout {
                                                 alignment: end;
                                                 spacing: 3px;
 
-                                                Text { text: "↓"; color: #7c3aed; font-size: 11px; vertical-alignment: center; }
-                                                Text { text: row.down; color: #41506a; font-size: 11px; vertical-alignment: center; }
+                                                Text { text: "↓"; color: #7c3aed; font-size: 12px; vertical-alignment: center; }
+                                                Text { text: row.down; color: #41506a; font-size: 12px; vertical-alignment: center; }
                                             }
                                         }
                                     }
 
                                     Rectangle {
-                                        width: root.batch-mode ? 116px : 150px;
+                                        width: 118px;
                                         background: transparent;
 
                                         HorizontalLayout {
@@ -646,22 +716,28 @@ export component MainWindow inherits Window {
                                             height: 26px;
                                             width: 100%;
                                             alignment: end;
-                                            spacing: 4px;
+                                            spacing: 2px;
 
                                             MiniButton {
-                                                label: row.active ? "停止" : "启动";
+                                                label: row.status_kind == "error" ? "重试" : row.active ? "停止" : "启动";
                                                 tone: row.active ? "plain" : "start";
-                                                enabled: row.status_kind != "stopping";
+                                                enabled: row.status_kind != "stopping" && row.status_kind != "starting";
                                                 clicked => { root.toggle-rule(row.id); }
                                             }
 
-                                            IconButton {
+                                            LinkButton {
+                                                label: "编辑";
+                                                clicked => { root.edit-rule(row.id, false); }
+                                            }
+                                            more := IconButton {
                                                 glyph: "more";
                                                 clicked => {
                                                     if (root.menu-visible && root.menu-rule-id == row.id) {
                                                         root.menu-visible = false;
                                                     } else {
-                                                        root.menu-index = index;
+                                                        root.menu-anchor-bottom = more.absolute-position.y - root.absolute-position.y + more.height;
+                                                        root.menu-listen = row.listen_raw;
+                                                        root.menu-target = row.target;
                                                         root.menu-rule-id = row.id;
                                                         root.menu-visible = true;
                                                     }
@@ -747,7 +823,7 @@ export component MainWindow inherits Window {
 
             // ---------- logs ----------
             Rectangle {
-                height: root.logs-expanded ? 178px : 91px;
+                height: root.log-size == 0 ? 34px : root.log-size == 1 ? 104px : 220px;
                 background: #ffffff;
                 border-width: 1px;
                 border-color: #e2e8f0;
@@ -757,43 +833,54 @@ export component MainWindow inherits Window {
                 animate height { duration: 160ms; easing: ease-out; }
 
                 VerticalLayout {
-                    padding-top: 8px;
-                    padding-bottom: 8px;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
                     padding-left: 10px;
                     padding-right: 10px;
                     spacing: 4px;
 
                     HorizontalLayout {
-                        height: 20px;
+                        height: 22px;
                         spacing: 8px;
                         cross-axis-alignment: center;
-
-                        Text { text: "最近日志"; color: #6b7a90; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
-                        Rectangle { horizontal-stretch: 1; background: transparent; }
-                        LinkButton { label: "打开日志文件"; clicked => { root.open-log-file(); } }
-                        LinkButton {
-                            label: root.logs-expanded ? "收起" : "展开";
-                            clicked => { root.logs-expanded = !root.logs-expanded; }
+                        Text { text: "最近日志"; color: #475569; font-size: 12px; font-weight: 600; }
+                        if root.warning-count > 0 : Text { text: root.warning-count + " 条警告或错误"; color: #b45309; font-size: 12px; }
+                        if root.log-size == 0 && root.logs.length > 0 : Text {
+                            text: root.logs[0].time + "  " + root.logs[0].message;
+                            overflow: elide;
+                            font-size: 12px;
+                            color: #475569;
+                            horizontal-stretch: 1;
+                            Tooltip { text: @markdown("\{root.logs[0].message}"); }
                         }
+                        Rectangle { horizontal-stretch: 1; }
+                        AppCheckBox {
+                            label: "只看警告和错误";
+                            checked <=> root.warnings-only;
+                            toggled => { root.log-filter-changed(); }
+                        }
+                        LinkButton { label: "打开日志文件"; clicked => { root.open-log-file(); } }
+                        if root.log-size != 1 : LinkButton { label: "常规"; clicked => { root.log-size = 1; } }
+                        if root.log-size != 0 : LinkButton { label: "收起"; clicked => { root.log-size = 0; } }
+                        if root.log-size != 2 : LinkButton { label: "展开"; clicked => { root.log-size = 2; } }
                     }
 
-                    ScrollView {
+                    if root.log-size > 0 : ScrollView {
                         vertical-stretch: 1;
-                        vertical-scrollbar-policy: ScrollBarPolicy.always-off;
 
                         VerticalLayout {
                             width: 100%;
                             spacing: 0px;
 
                             if root.logs.length == 0 : Text {
-                                text: "暂无日志";
+                                text: root.warnings-only ? "暂无警告或错误" : "暂无日志";
                                 color: #94a3b8;
-                                font-size: 11px;
+                                font-size: 12px;
                                 font-family: "Consolas";
                             }
 
                             for log in root.logs : Rectangle {
-                                height: 17px;
+                                height: 21px;
                                 background: transparent;
 
                                 HorizontalLayout {
@@ -801,9 +888,9 @@ export component MainWindow inherits Window {
 
                                     Text {
                                         text: log.time;
-                                        width: 56px;
-                                        color: #9aa8ba;
-                                        font-size: 11px;
+                                        width: 64px;
+                                        color: #64748b;
+                                        font-size: 12px;
                                         font-family: "Consolas";
                                         vertical-alignment: center;
                                     }
@@ -811,19 +898,24 @@ export component MainWindow inherits Window {
                                         text: log.level;
                                         width: 34px;
                                         color: log.level == "ERROR" ? #dc2626 : log.level == "WARN" ? #b45309 : #2563eb;
-                                        font-size: 9.5px;
+                                        font-size: 11px;
                                         font-weight: 700;
                                         font-family: "Consolas";
                                         vertical-alignment: center;
                                     }
                                     Text {
                                         text: log.message;
+                                        Tooltip { text: @markdown("\{log.message}"); }
                                         horizontal-stretch: 1;
                                         color: #4a586d;
-                                        font-size: 11px;
+                                        font-size: 12px;
                                         font-family: "Consolas";
                                         vertical-alignment: center;
                                         overflow: elide;
+                                    }
+                                    LinkButton {
+                                        label: "复制";
+                                        clicked => { root.copy-value(log.time + "  " + log.level + "  " + log.message); }
                                     }
                                 }
                             }
@@ -854,68 +946,59 @@ export component MainWindow inherits Window {
                 Text {
                     visible: root.notice != "";
                     text: root.notice;
-                    width: min(self.preferred-width, 380px);
-                    color: root.notice-warning ? #b45309 : #64748b;
-                    font-size: 11px;
+                    horizontal-stretch: 1;
+                    color: root.notice-warning ? #b45309 : #52627a;
+                    font-size: 12px;
+                    Tooltip { text: @markdown("\{root.notice}"); }
                     vertical-alignment: center;
                     overflow: elide;
                 }
                 LinkButton {
                     visible: root.notice != "";
                     label: "查看日志";
-                    clicked => { root.logs-expanded = true; }
+                    clicked => { root.log-size = 2; }
                 }
 
-                Text {
-                    text: "配置文件：" + root.config-path;
-                    horizontal-stretch: 1;
-                    min-width: 140px;
-                    color: #8b99ab;
-                    font-size: 10.5px;
-                    font-family: "Consolas";
-                    vertical-alignment: center;
-                    horizontal-alignment: right;
-                    overflow: elide;
+                Rectangle { horizontal-stretch: 1; }
+                if copied.running : Text { text: "已复制"; color: #15803d; font-size: 12px; }
+                LinkButton {
+                    label: "配置目录";
+                    Tooltip { text: @markdown("\{root.config-path}"); }
+                    clicked => { root.open-config(); }
                 }
-                LinkButton { label: "打开目录"; clicked => { root.open-config(); } }
             }
         }
 
-        // ---------- rule error tooltip ----------
-        if root.error-tip-visible : Rectangle {
-            x: max(8px, min(root.error-tip-x, root.width - 368px));
-            y: max(8px, min(root.error-tip-y, root.height - self.height - 8px));
-            width: 360px;
-            height: tip-card.preferred-height;
-            background: transparent;
-
-            tip-card := Rectangle {
-                width: 100%;
-                background: #0f172a;
-                border-radius: 7px;
-                drop-shadow-blur: 14px;
-                drop-shadow-color: #0f172a40;
-                drop-shadow-offset-y: 4px;
-
+        if root.error-detail != "" : Rectangle {
+            background: #0f172a75;
+            init => { close-detail.focus(); }
+            FocusScope { focus-on-click: false; focus-gained(reason) => { close-detail.focus(); } }
+            TouchArea { clicked => { root.error-detail = ""; } }
+            Rectangle {
+                width: 490px;
+                height: 236px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                background: #ffffff;
+                border-radius: 10px;
+                TouchArea { }
                 VerticalLayout {
-                    padding: 10px;
-                    spacing: 4px;
-
-                    Text {
-                        text: root.error-tip-title;
-                        color: root.error-tip-warning ? #fcd34d : #fca5a5;
-                        font-size: 11px;
-                        font-weight: 600;
+                    padding: 20px;
+                    spacing: 14px;
+                    Text { text: root.error-caption; color: #0f172a; font-size: 16px; font-weight: 600; }
+                    ScrollView {
+                        vertical-stretch: 1;
+                        Text { width: 100%; text: root.error-detail; font-size: 13px; color: #334155; wrap: word-wrap; }
                     }
-                    Text {
-                        width: 100%;
-                        text: root.error-tip-text;
-                        color: #f8fafc;
-                        font-size: 11.5px;
-                        wrap: word-wrap;
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: 8px;
+                        copy-detail := AppButton { label: copied.running ? "已复制" : "复制详情"; clicked => { root.copy-value(root.error-detail); } }
+                        close-detail := AppButton { label: "关闭"; primary: true; clicked => { root.error-detail = ""; } }
                     }
                 }
             }
+            FocusScope { focus-on-click: false; focus-gained(reason) => { copy-detail.focus(); } }
         }
 
         // ---------- row context menu ----------
@@ -931,10 +1014,12 @@ export component MainWindow inherits Window {
             }
         }
         if root.menu-visible : Rectangle {
-            x: root.width - 144px;
+            x: root.width - 176px;
             y: root.menu-y;
-            width: 116px;
-            height: 70px;
+            init => { edit-entry.focus(); }
+            FocusScope { focus-on-click: false; focus-gained(reason) => { delete-entry.focus(); } }
+            width: 148px;
+            height: 154px;
             background: #ffffff;
             border-width: 1px;
             border-color: #e2e8f0;
@@ -947,14 +1032,29 @@ export component MainWindow inherits Window {
                 padding: 4px;
                 spacing: 0px;
 
-                MenuEntry {
+                edit-entry := MenuEntry {
                     label: "编辑规则";
                     clicked => {
                         root.menu-visible = false;
-                        root.edit-rule(root.menu-rule-id);
+                        root.edit-rule(root.menu-rule-id, false);
                     }
                 }
                 MenuEntry {
+                    label: "复制监听地址";
+                    clicked => { root.copy-value(root.menu-listen); root.menu-visible = false; }
+                }
+                MenuEntry {
+                    label: "复制目标地址";
+                    clicked => { root.copy-value(root.menu-target); root.menu-visible = false; }
+                }
+                MenuEntry {
+                    label: "复制为新规则";
+                    clicked => {
+                        root.menu-visible = false;
+                        root.edit-rule(root.menu-rule-id, true);
+                    }
+                }
+                delete-entry := MenuEntry {
                     label: "删除规则";
                     danger: true;
                     clicked => {
@@ -963,6 +1063,7 @@ export component MainWindow inherits Window {
                     }
                 }
             }
+            FocusScope { focus-on-click: false; focus-gained(reason) => { edit-entry.focus(); } }
         }
 
         // ---------- dialog ----------
@@ -978,11 +1079,15 @@ export component MainWindow inherits Window {
                 clicked => { root.cancel-rule(); }
             }
 
-            RuleDialog {
+            editor := RuleDialog {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 width: 600px;
-                height: root.advanced-expanded ? 510px : 380px;
+                height: (root.advanced-expanded ? 538px : 409px) + (root.form-error == "" ? 0px : 25px);
+                invalid-field <=> root.invalid-field;
+                editing-running: root.editing-running;
+                editing-busy: root.editing-busy;
+                client-summary: root.client-summary(root.form-allowed-clients);
 
                 dialog-visible: root.dialog-visible;
                 dialog-title: root.dialog-title;
@@ -999,13 +1104,15 @@ export component MainWindow inherits Window {
                 form-allowed-clients <=> root.form-allowed-clients;
                 form-error <=> root.form-error;
 
-                save => { root.save-rule(); }
+                save(start) => { root.save-rule(start); }
                 cancel => { root.cancel-rule(); }
             }
         }
 
         // ---------- confirmation ----------
-        if root.delete-confirm-visible || root.exit-confirm-visible : Rectangle {
+        if root.confirming : Rectangle {
+            init => { cancel-confirm.focus(); }
+            FocusScope { focus-on-click: false; focus-gained(reason) => { accept-confirm.focus(); } }
             x: 0px;
             y: 0px;
             width: 100%;
@@ -1013,17 +1120,14 @@ export component MainWindow inherits Window {
             background: #0f172a75;
 
             TouchArea {
-                clicked => {
-                    if (root.exit-confirm-visible) { root.cancel-exit(); }
-                    else { root.cancel-delete(); }
-                }
+                clicked => { root.cancel-confirmation(); }
             }
 
             Rectangle {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
-                width: 380px;
-                height: 148px;
+                width: 420px;
+                height: 166px;
                 background: #ffffff;
                 border-radius: 12px;
                 drop-shadow-blur: 26px;
@@ -1042,7 +1146,8 @@ export component MainWindow inherits Window {
                     spacing: 6px;
 
                     Text {
-                        text: root.exit-confirm-visible ? "确认退出" : root.delete-confirm-title;
+                        text: root.exit-confirm-visible ? "确认退出" : root.confirm-bulk
+                            ? (root.bulk-start ? "确认启动全部" : "确认停止全部") : root.delete-confirm-title;
                         color: #0f172a;
                         font-size: 16px;
                         font-weight: 600;
@@ -1050,7 +1155,12 @@ export component MainWindow inherits Window {
                     Text {
                         text: root.exit-confirm-visible
                             ? "当前仍有已启动的端口转发。\n退出将停止所有转发并断开连接，确定退出吗？"
-                            : root.delete-confirm-message;
+                            : root.confirm-bulk
+                                ? (root.bulk-start
+                                    ? "将启动 " + root.startable + " 条规则，其中 " + root.hidden-startable + " 条不在当前列表中。"
+                                    : "将停止 " + root.stoppable + " 条规则，其中 " + root.hidden-running + " 条不在当前列表中。现有连接将断开。")
+                                : root.delete-confirm-message;
+                        wrap: word-wrap;
                         color: #475569;
                         font-size: 13px;
                     }
@@ -1060,28 +1170,30 @@ export component MainWindow inherits Window {
                     }
 
                     HorizontalLayout {
-                        height: 30px;
+                        height: 32px;
                         spacing: 8px;
                         alignment: end;
 
-                        AppButton {
+                        cancel-confirm := AppButton {
                             label: "取消";
-                            clicked => {
-                                if (root.exit-confirm-visible) { root.cancel-exit(); }
-                                else { root.cancel-delete(); }
-                            }
+                            clicked => { root.cancel-confirmation(); }
                         }
-                        AppButton {
-                            label: root.exit-confirm-visible ? "退出" : "删除";
-                            danger: true;
+                        accept-confirm := AppButton {
+                            label: root.exit-confirm-visible ? "退出" : root.confirm-bulk ? (root.bulk-start ? "启动全部" : "停止全部") : "删除";
+                            danger: !root.confirm-bulk || !root.bulk-start;
+                            primary: root.confirm-bulk && root.bulk-start && !root.exit-confirm-visible;
                             clicked => {
                                 if (root.exit-confirm-visible) { root.confirm-exit(); }
-                                else { root.confirm-delete(); }
+                                else if (root.confirm-bulk) {
+                                    root.confirm-bulk = false;
+                                    if (root.bulk-start) { root.start-all(); } else { root.stop-all(); }
+                                } else { root.confirm-delete(); }
                             }
                         }
                     }
                 }
             }
+            FocusScope { focus-on-click: false; focus-gained(reason) => { cancel-confirm.focus(); } }
         }
     }
 }
